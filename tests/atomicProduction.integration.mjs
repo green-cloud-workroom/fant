@@ -17,10 +17,15 @@ const readState = async () => {
     const snap = await getDoc(doc(db, path));
     return snap.exists() ? snap.data() : null;
   };
+  // Server reads follow awaited commits: timestamps are resolved, and ID sorting
+  // keeps unchanged activity logs stable across deepEqual snapshots.
   const movements = {};
-  for (const name of ['meatLogs', 'bagLogs', 'stockLedger']) {
+  for (const name of ['meatLogs', 'bagLogs', 'stockLedger', 'activityLogs']) {
     movements[name] = (await getDocs(collection(db, name))).docs
       .map(snap => ({ id: snap.id, ...snap.data() })).sort((a, b) => a.id.localeCompare(b.id));
+  }
+  for (const log of movements.activityLogs) {
+    assert.ok(Number.isFinite(log.timestamp?.toMillis?.()), 'activity log serverTimestamp must be resolved before comparison');
   }
   return {
     repacked: await read('meatStocks/repacked'),
@@ -87,7 +92,7 @@ const deniedFirstLoad = await readState();
 assert.deepEqual(deniedFirstLoad, beforeFirstLoad);
 assertInitialStock(deniedFirstLoad);
 assert.equal((await getDocs(collection(db, 'productionCompletion'))).size, 0);
-for (const name of ['stockLedger', 'meatLogs', 'bagLogs']) assert.equal(deniedFirstLoad[name].length, 0);
+for (const name of ['stockLedger', 'meatLogs', 'bagLogs', 'activityLogs']) assert.equal(deniedFirstLoad[name].length, 0);
 assert.notEqual(deniedFirstLoad.card.lockedByCompletion, true);
 checks.push('closed execution day rejects first load with zero completion, ledger or movement documents and no card lock');
 
@@ -106,6 +111,7 @@ checks.push('release allows first load exactly once; retry changes no stock or r
 
 // This is a simulated closing transaction, NOT the actual closing server.
 // It reads completion and stock before closing only a still-completed execution.
+let closingFirst = 0, cancellationFirst = 0;
 for (let iteration = 0; iteration < 5; iteration++) {
   await seed();
   await load();
@@ -128,12 +134,14 @@ for (let iteration = 0; iteration < 5; iteration++) {
   const isClosed = closing.exists() && closing.data().status === 'closed';
   const afterRace = await readState();
   if (isClosed) {
+    closingFirst++;
     assert.equal(closingResult.status, 'fulfilled');
     assert.equal(closingResult.value.closed, true);
     assert.equal(cancellationResult.status, 'rejected');
     assert.ok(closedDayError(cancellationResult.reason));
     assert.deepEqual(afterRace, beforeRace);
   } else {
+    cancellationFirst++;
     assert.equal(closingResult.status, 'fulfilled');
     assert.equal(closingResult.value.closed, false);
     assert.equal(cancellationResult.status, 'fulfilled');
@@ -147,6 +155,7 @@ for (let iteration = 0; iteration < 5; iteration++) {
   }
   assert.ok(!(isClosed && afterRace.completion.status === 'cancelled'), 'closed + restored must never coexist');
 }
-checks.push('simulated closing transaction (not actual closing server) races real rollback 5 times; never closed plus restored');
+assert.equal(closingFirst + cancellationFirst, 5);
+checks.push(`simulated closing transaction (not actual closing server) races real rollback 5 times; never closed plus restored; 마감 선행 ${closingFirst}회 / 취소 선행 ${cancellationFirst}회`);
 
 await writeFile('output/stats-eight-fix/atomic-emulator.json',JSON.stringify({demoOnly:true,passed:true,checks,actualAlerts:0,productionWrites:0},null,2));console.log(JSON.stringify({passed:true,checks},null,2));}finally{await env.cleanup();}

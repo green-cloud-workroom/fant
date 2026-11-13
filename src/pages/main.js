@@ -2815,22 +2815,22 @@ async function blockProductionClosedDay(date, action) {
   return true;
 }
 
-async function notifyProductionClosedDayError(error, date, action) {
+async function notifyProductionClosedDayError(error, date, action, notify = notifyProductionClosedDay) {
   let closed = error?.code === PRODUCTION_CLOSED_DAY;
   if (!closed && error?.code === 'permission-denied') {
     try { closed = await isDateClosed(date); } catch { /* 기존 저장 오류 안내 유지 */ }
   }
   if (!closed) return false;
-  notifyProductionClosedDay(date, action);
+  notify(date, action);
   return true;
 }
 
 async function handleTomorrowLoad(runDate) {
+  let confirmCurrent;
+  try { confirmCurrent = await prepareMainCommand(); } catch (error) { alert(staffError(error)); return; }
   const today = getToday();
   const baseDate = runDate || today;
   if (await blockProductionClosedDay(baseDate, '내일생산불러오기')) return;
-  let confirmCurrent;
-  try { confirmCurrent = await prepareMainCommand(); } catch (error) { alert(staffError(error)); return; }
   const isRetroactive = baseDate !== today;
   const targetProductions = isRetroactive ? overdueNextProductions : nextProductions;
   const activeCompletionDoc = isRetroactive ? overdueCompletionDoc : completionDoc;
@@ -3067,10 +3067,11 @@ function showTomorrowLoadBlockersModal(blockers) {
   });
 }
 
-async function executeProductionLoad(today, staffName, targetProductions = nextProductions) {
+async function executeProductionLoad(today, staffName, targetProductions = nextProductions, notifyClosedDay = notifyProductionClosedDay) {
   const nextBizDay = getNextBusinessDay(today);
   const epoch = sessionStore.epoch, uid = currentUser?.uid;
   const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid || sessionStore.epoch !== epoch) throw Error('로그인 상태가 변경됐습니다. 새로고침해주세요.'); };
+  let transactionReturned = false;
   try {
     const outcome = await atomicProductionLoad({ db, date: today, productionIds: targetProductions.map(p => p.id),
       recipeIds: targetProductions.map(p => p.recipeId), stockIds: meatStocks.map(s => s.id), assertCurrent,
@@ -3080,13 +3081,20 @@ async function executeProductionLoad(today, staffName, targetProductions = nextP
         return buildProductionLoad({ db, today, nextBizDay, staffName, writer, executionId, meatStocks, recipes, targetProductions,
           recordMeatLog, recordActivity, notify:message=>{ throw Error(message); } });
       } });
+    transactionReturned = true;
     if (outcome.aborted) return;
     await loadAllData();
     renderMainLayout();
     alert(outcome.alreadyCompleted ? '이미 완료된 생산입니다. 중복 차감하지 않았습니다.' : '내일생산불러오기 완료!');
   } catch (err) {
     console.error(err);
-    if (await notifyProductionClosedDayError(err, today, '내일생산불러오기')) return;
+    if (!transactionReturned && await notifyProductionClosedDayError(err, today, '내일생산불러오기', notifyClosedDay)) {
+      try {
+        await loadAllData();
+        renderMainLayout();
+      } catch (refreshError) { console.error('마감 거절 후 화면 갱신 실패:', refreshError); }
+      return PRODUCTION_CLOSED_DAY;
+    }
     alert('생산 저장 상태를 확인해주세요. 새로고침 후 완료 여부를 확인하면 중복 차감을 피할 수 있습니다.\n' + staffError(err));
   }
 }
@@ -3102,10 +3110,10 @@ async function rollbackCompletionAtomically(today, reason, staff) {
 }
 
 async function handleCancelCompletion() {
-  const today = getToday();
-  if (await blockProductionClosedDay(today, '내일생산불러오기 취소')) return;
   let confirmCurrent;
   try { confirmCurrent = await prepareMainCommand(); } catch (error) { alert(staffError(error)); return; }
+  const entryDate = getToday();
+  if (await blockProductionClosedDay(entryDate, '내일생산불러오기 취소')) return;
   const __c = await showConfirmModal({ title:'내일생산불러오기 취소', message:'내일생산불러오기를 취소하시겠습니까?\n차감된 재고가 복원됩니다.', confirmText:'취소', danger:true }); if (!__c) return;
   const reason = await showPromptModal({
     title: '내일생산불러오기 취소',
@@ -3118,12 +3126,15 @@ async function handleCancelCompletion() {
   if (reason === null) return;
   if (!reason) return;
 
+  const today = getToday();
   try { await confirmCurrent(); } catch (error) { alert(staffError(error)); return; }
   const cancelStaffName = completionDoc?.staffName || 'unknown';
   const productionBatchId = completionDoc?.executionId || `productionCompletion:${completionDoc?.runDate || today}`;
 
+  let transactionReturned = false;
   try {
     await rollbackCompletionAtomically(today, `내일생산불러오기 취소 - ${reason}`, cancelStaffName);
+    transactionReturned = true;
 
     await loadAllData();
     renderMainLayout();
@@ -3131,7 +3142,7 @@ async function handleCancelCompletion() {
 
   } catch (err) {
     console.error(err);
-    if (await notifyProductionClosedDayError(err, today, '내일생산불러오기 취소')) return;
+    if (!transactionReturned && await notifyProductionClosedDayError(err, today, '내일생산불러오기 취소')) return;
     alert('오류가 발생했습니다: ' + staffError(err));
   }
 }
@@ -3142,8 +3153,6 @@ async function handleCancelCompletion() {
 //   권한: 모든 role (admin + office + production) — 운영자 결정
 //   차단 발견 시: 롤백 완료 상태로 두고 함수 종료. 사용자가 차단 처리 후 [내일생산불러오기]로 재마감.
 async function handleRefreshCompletion() {
-  const today = getToday();
-  if (await blockProductionClosedDay(today, '내일생산불러오기 새로고침')) return;
   let confirmCurrent;
   try { confirmCurrent = await prepareMainCommand(['admin','office']); } catch (error) { alert(staffError(error)); return; }
   // [권한 매트릭스 E3] production은 메인 새로고침(ledger 롤백+재차감) 불가
@@ -3161,6 +3170,8 @@ async function handleRefreshCompletion() {
     return;
   }
 
+  const entryDate = getToday();
+  if (await blockProductionClosedDay(entryDate, '내일생산불러오기 새로고침')) return;
   const __c = await showConfirmModal({
     title: '내일생산불러오기 새로고침',
     message: '기존 차감을 복원하고 변경된 다음 영업일 생산 기준으로 다시 차감합니다.\n진행하시겠습니까?',
@@ -3179,12 +3190,15 @@ async function handleRefreshCompletion() {
   });
   if (reason === null || !reason) return;
 
+  const today = getToday();
   try { await confirmCurrent(); } catch (error) { alert(staffError(error)); return; }
   const oldStaffName = completionDoc?.staffName || 'unknown';
   const productionBatchId = completionDoc?.executionId || `productionCompletion:${completionDoc?.runDate || today}`;
 
+  let transactionReturned = false;
   try {
     await rollbackCompletionAtomically(today, `새로고침 롤백 - ${reason}`, oldStaffName);
+    transactionReturned = true;
 
     // 데이터 다시 로드 — 재검사 정확하게
     await loadAllData();
@@ -3226,7 +3240,10 @@ async function handleRefreshCompletion() {
       closeModal();
 
       // === 4단계: 재차감 ===
-      await executeProductionLoad(today, newStaff);
+      const result = await executeProductionLoad(today, newStaff, nextProductions, date => {
+        alert(`차감 복원은 완료됐고, ${date}가 마감되어 재차감은 진행하지 못했습니다.\n상단의 [마감해제]로 ${date} 마감을 해제한 뒤 [내일생산불러오기]로 다시 진행해주세요.`);
+      });
+      if (result === PRODUCTION_CLOSED_DAY) return;
 
       // === 5단계: 사무 로그 발행 (확인 필수) ===
       // executeProductionLoad가 내부적으로 loadAllData + renderMainLayout + alert까지 이미 끝낸 상태.
@@ -3255,7 +3272,7 @@ async function handleRefreshCompletion() {
 
   } catch (err) {
     console.error('[6E-3] 새로고침 실패:', err);
-    if (!await notifyProductionClosedDayError(err, today, '내일생산불러오기 새로고침')) {
+    if (transactionReturned || !await notifyProductionClosedDayError(err, today, '내일생산불러오기 새로고침')) {
       alert('오류가 발생했습니다: ' + staffError(err));
     }
     await loadAllData();
