@@ -3092,7 +3092,7 @@ async function executeProductionLoad(today, staffName, targetProductions = nextP
       try {
         await loadAllData();
         renderMainLayout();
-      } catch (refreshError) { console.error('마감 거절 후 화면 갱신 실패:', refreshError); }
+      } catch (refreshError) { console.error('마감 거절 후 화면 갱신 실패:', refreshError); alert('화면을 최신 상태로 갱신하지 못했습니다. 브라우저를 새로고침해 현재 상태를 확인해주세요.'); }
       return PRODUCTION_CLOSED_DAY;
     }
     alert('생산 저장 상태를 확인해주세요. 새로고침 후 완료 여부를 확인하면 중복 차감을 피할 수 있습니다.\n' + staffError(err));

@@ -193,6 +193,7 @@ test('closed load refreshes the view and preserves initial-load guidance', async
   const e = await setup('2026-09-14');
   e.control.atomicLoad = async () => { throw closedError(); };
   assert.equal(await e.page.executeProductionLoad('2026-09-14', '검증'), 'production/closed-day');
+  assert.equal(e.alerts.length, 1);
   assert.match(e.alerts[0], /재고는 변경되지 않았습니다/);
   assert.equal(e.control.loads, 1);
   assert.equal(e.control.renders, 1);
@@ -204,7 +205,9 @@ test('closed-load recovery failures do not escape or lose the closed-day result'
     e.control.atomicLoad = async () => { throw closedError(); };
     e.control[stage] = permissionError();
     assert.equal(await e.page.executeProductionLoad('2026-09-14', '검증'), 'production/closed-day');
-    assert.equal(e.alerts.length, 1);
+    assert.equal(e.alerts.length, 2);
+    assert.match(e.alerts[0], /재고는 변경되지 않았습니다/);
+    assert.equal(e.alerts[1], '화면을 최신 상태로 갱신하지 못했습니다. 브라우저를 새로고침해 현재 상태를 확인해주세요.');
   }
 });
 
