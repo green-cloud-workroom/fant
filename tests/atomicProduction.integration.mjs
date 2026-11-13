@@ -7,4 +7,146 @@ const ledgerId=ledgers[0].id;const rollback=()=>atomicProductionRollback({db,dat
 await seed();await assert.rejects(load(db,{build:async args=>{await args.writer.updateDoc(doc(db,'meatStocks/repacked'),{remaining:0});throw Error('injected partial failure');}}),/injected/);assert.equal((await getDoc(doc(db,'meatStocks/repacked'))).data().remaining,128);assert.equal((await getDocs(collection(db,'meatLogs'))).size,0);checks.push('failure after staged stock change commits zero');
 await seed();let calls=0;await assert.rejects(load(db,{assertCurrent:async()=>{if(++calls>1)throw Error('session changed')}}),/session changed/);assert.equal((await getDoc(doc(db,'meatStocks/processed'))).data().remaining,1000);checks.push('session change before flush commits zero');
 await seed();await assert.rejects(load(client('unknown')));assert.equal((await getDoc(doc(db,'bagTypes/b'))).data().currentQty,100);checks.push('permission failure commits zero');
+// I24-a: call the real commands against the demo emulator, including their tx reads.
+const { runTransaction } = await import('firebase/firestore');
+const closedDayError = error => error.code === 'production/closed-day' && error.message.includes(date);
+const setClosingStatus = status => env.withSecurityRulesDisabled(ctx =>
+  setDoc(doc(ctx.firestore(), 'closings', date), { status }));
+const readState = async () => {
+  const read = async path => {
+    const snap = await getDoc(doc(db, path));
+    return snap.exists() ? snap.data() : null;
+  };
+  const movements = {};
+  for (const name of ['meatLogs', 'bagLogs', 'stockLedger']) {
+    movements[name] = (await getDocs(collection(db, name))).docs
+      .map(snap => ({ id: snap.id, ...snap.data() })).sort((a, b) => a.id.localeCompare(b.id));
+  }
+  return {
+    repacked: await read('meatStocks/repacked'),
+    processed: await read('meatStocks/processed'),
+    bag: await read('bagTypes/b'),
+    card: await read('productions/p'),
+    completion: await read(`productionCompletion/${date}`),
+    ...movements,
+  };
+};
+const rollbackLedger = ledgerId => atomicProductionRollback({
+  db, date, ledgerId, productionIds: ['p'], staff: '검증', uid: 'office', reason: 'I24-a 취소',
+  assertCurrent: async () => {}, confirmChanged: async () => true,
+});
+const assertInitialStock = state => {
+  assert.equal(state.repacked.remaining, 128);
+  assert.equal(state.processed.remaining, 1000);
+  assert.equal(state.bag.currentQty, 100);
+};
+
+await seed();
+await load();
+await setClosingStatus('closed');
+const closedLoaded = await readState();
+assert.equal(closedLoaded.completion.status, 'completed');
+assert.equal(closedLoaded.stockLedger[0].status, 'active');
+assert.equal(closedLoaded.card.lockedByCompletion, true);
+await assert.rejects(rollbackLedger(closedLoaded.completion.ledgerId), closedDayError);
+await assert.rejects(load(), closedDayError); // Closed beats alreadyCompleted, too.
+assert.deepEqual(await readState(), closedLoaded);
+checks.push('closed execution day rejects rollback and duplicate load; both meat lots, bags, logs, active ledger, completed state and card lock unchanged');
+
+await setClosingStatus('released');
+const restored = await rollbackLedger(closedLoaded.completion.ledgerId);
+assert.equal(restored.restored, true);
+const afterReleaseCancel = await readState();
+assertInitialStock(afterReleaseCancel);
+assert.equal(afterReleaseCancel.completion.status, 'cancelled');
+assert.equal(afterReleaseCancel.stockLedger[0].status, 'rolledBack');
+assert.equal(afterReleaseCancel.card.lockedByCompletion, false);
+for (const name of ['meatLogs', 'bagLogs']) {
+  const originals = closedLoaded[name];
+  const reversals = afterReleaseCancel[name].filter(row => row.reversalOf);
+  assert.equal(afterReleaseCancel[name].length, originals.length * 2);
+  assert.equal(reversals.length, originals.length);
+  for (const original of originals) {
+    const linked = reversals.filter(row => row.reversalOf === original.id);
+    assert.equal(linked.length, 1);
+    assert.equal(linked[0].delta ?? linked[0].qty, -(original.delta ?? original.qty));
+  }
+}
+assert.equal((await rollbackLedger(closedLoaded.completion.ledgerId)).alreadyCancelled, true);
+assert.deepEqual(await readState(), afterReleaseCancel);
+await setClosingStatus('closed');
+await assert.rejects(rollbackLedger(closedLoaded.completion.ledgerId), closedDayError);
+assert.deepEqual(await readState(), afterReleaseCancel); // Closed beats alreadyCancelled.
+checks.push('release allows exactly one rollback with reversalOf links; retry changes nothing; reclosed cancelled day still rejects');
+
+await seed();
+await setClosingStatus('closed');
+const beforeFirstLoad = await readState();
+await assert.rejects(load(), closedDayError);
+const deniedFirstLoad = await readState();
+assert.deepEqual(deniedFirstLoad, beforeFirstLoad);
+assertInitialStock(deniedFirstLoad);
+assert.equal((await getDocs(collection(db, 'productionCompletion'))).size, 0);
+for (const name of ['stockLedger', 'meatLogs', 'bagLogs']) assert.equal(deniedFirstLoad[name].length, 0);
+assert.notEqual(deniedFirstLoad.card.lockedByCompletion, true);
+checks.push('closed execution day rejects first load with zero completion, ledger or movement documents and no card lock');
+
+await setClosingStatus('open');
+await load();
+const firstLoadAfterRelease = await readState();
+assert.equal(firstLoadAfterRelease.repacked.remaining, 198);
+assert.equal(firstLoadAfterRelease.processed.remaining, 750);
+assert.equal(firstLoadAfterRelease.bag.currentQty, 90);
+assert.equal(firstLoadAfterRelease.completion.status, 'completed');
+assert.equal(firstLoadAfterRelease.stockLedger.length, 1);
+assert.equal(firstLoadAfterRelease.card.lockedByCompletion, true);
+assert.equal((await load()).alreadyCompleted, true);
+assert.deepEqual(await readState(), firstLoadAfterRelease);
+checks.push('release allows first load exactly once; retry changes no stock or records');
+
+// This is a simulated closing transaction, NOT the actual closing server.
+// It reads completion and stock before closing only a still-completed execution.
+for (let iteration = 0; iteration < 5; iteration++) {
+  await seed();
+  await load();
+  const beforeRace = await readState();
+  let closingResult, cancellationResult;
+  await env.withSecurityRulesDisabled(async ctx => {
+    const simulatedDb = ctx.firestore();
+    const simulatedClosing = () => runTransaction(simulatedDb, async tx => {
+      const completion = await tx.get(doc(simulatedDb, 'productionCompletion', date));
+      await tx.get(doc(simulatedDb, 'meatStocks/repacked'));
+      await tx.get(doc(simulatedDb, 'meatStocks/processed'));
+      await tx.get(doc(simulatedDb, 'bagTypes/b'));
+      if (completion.data()?.status !== 'completed') return { closed: false };
+      tx.set(doc(simulatedDb, 'closings', date), { status: 'closed' });
+      return { closed: true };
+    });
+    [closingResult, cancellationResult] = await Promise.allSettled([simulatedClosing(), rollbackLedger(beforeRace.completion.ledgerId)]);
+  });
+  const closing = await getDoc(doc(db, 'closings', date));
+  const isClosed = closing.exists() && closing.data().status === 'closed';
+  const afterRace = await readState();
+  if (isClosed) {
+    assert.equal(closingResult.status, 'fulfilled');
+    assert.equal(closingResult.value.closed, true);
+    assert.equal(cancellationResult.status, 'rejected');
+    assert.ok(closedDayError(cancellationResult.reason));
+    assert.deepEqual(afterRace, beforeRace);
+  } else {
+    assert.equal(closingResult.status, 'fulfilled');
+    assert.equal(closingResult.value.closed, false);
+    assert.equal(cancellationResult.status, 'fulfilled');
+    assert.equal(cancellationResult.value.restored, true);
+    assertInitialStock(afterRace);
+    assert.equal(afterRace.completion.status, 'cancelled');
+    assert.equal(afterRace.stockLedger[0].status, 'rolledBack');
+    assert.equal(afterRace.card.lockedByCompletion, false);
+    assert.equal(afterRace.meatLogs.length, beforeRace.meatLogs.length * 2);
+    assert.equal(afterRace.bagLogs.length, beforeRace.bagLogs.length * 2);
+  }
+  assert.ok(!(isClosed && afterRace.completion.status === 'cancelled'), 'closed + restored must never coexist');
+}
+checks.push('simulated closing transaction (not actual closing server) races real rollback 5 times; never closed plus restored');
+
 await writeFile('output/stats-eight-fix/atomic-emulator.json',JSON.stringify({demoOnly:true,passed:true,checks,actualAlerts:0,productionWrites:0},null,2));console.log(JSON.stringify({passed:true,checks},null,2));}finally{await env.cleanup();}

@@ -1,6 +1,8 @@
 import { collection, doc, getDocFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { newProductionWriteToken } from '../utils/productionWriteToken.js';
 
+export const PRODUCTION_CLOSED_DAY = 'production/closed-day';
+
 // Execute the existing FIFO calculation against fresh snapshots; commit its
 // stock, movement logs, ledger and completion together or commit nothing.
 export async function atomicProductionLoad({ db, date, productionIds, stockIds, recipeIds,
@@ -9,6 +11,12 @@ export async function atomicProductionLoad({ db, date, productionIds, stockIds, 
   const ledgerRef = doc(collection(db, 'stockLedger'));
   const executionId = `productionCompletion:${date}:${ledgerRef.id}`;
   return runTransaction(db, async tx => {
+    const closing = await tx.get(doc(db, 'closings', date));
+    if (closing.exists() && closing.data().status === 'closed') {
+      const error = new Error(`${date}는 이미 마감된 날짜입니다. 마감 해제 후 다시 진행해주세요.`);
+      error.code = PRODUCTION_CLOSED_DAY;
+      throw error;
+    }
     await assertCurrent();
     const completionRef = doc(db, 'productionCompletion', date);
     const completion = await tx.get(completionRef);
@@ -113,6 +121,12 @@ export async function atomicProductionRollback({ db, date, ledgerId, productionI
     expected.set(path, value);
   }
   return runTransaction(db, async tx => {
+    const closing = await tx.get(doc(db, 'closings', date));
+    if (closing.exists() && closing.data().status === 'closed') {
+      const error = new Error(`${date}는 이미 마감된 날짜입니다. 마감 해제 후 다시 진행해주세요.`);
+      error.code = PRODUCTION_CLOSED_DAY;
+      throw error;
+    }
     await assertCurrent();
     const completionRef = doc(db, 'productionCompletion', date);
     const [completion, ledger] = await Promise.all([tx.get(completionRef), tx.get(ledgerRef)]);
