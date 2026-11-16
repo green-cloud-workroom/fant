@@ -43,7 +43,7 @@ async function setup(role = 'office') {
   } });
   const control = {
     events: [],
-    loads: 0, renders: 0, rollbacks: [], deductions: [], activities: [], blockers: [],
+    loads: 0, renders: 0, supplementQueries: [], activeSupplements: async () => [{ id: "active" }], rollbacks: [], deductions: [], activities: [], blockers: [],
     supplements: [], supplement: async () => ({ executionId: "e", ledgerId: "s" }),
     confirms: [], prompts: [], modals: [], afterRollbackLoad: null, callback: null,
   };
@@ -60,6 +60,10 @@ async function setup(role = 'office') {
   });
   e.synthetic(resolve('src/services/productionSupplementLoad.js'), {
     runProductionSupplement: async args => { control.supplements.push(args); return control.supplement(args); },
+    findActiveProductionSupplements: async args => {
+      control.events.push('find-supplements'); control.supplementQueries.push(args);
+      return control.activeSupplements(args);
+    },
   });
   e.synthetic(resolve('src/services/atomicProductionCommand.js'), {
     PRODUCTION_CLOSED_DAY: 'production/closed-day',
@@ -112,23 +116,49 @@ test('load recovery skips reads and rollback without cancelled completion and le
     const reads = e.state.reads.length;
     assert.equal(await e.page.restoreLeftoverSupplements(TODAY, completion, []), false);
     assert.equal(e.state.reads.length, reads);
+    assert.equal(e.control.supplementQueries.length, 0);
     assert.equal(e.control.rollbacks.length, 0);
     e.page.configureLoadRecovery(TODAY, completion);
     await e.page.handleTomorrowLoad();
     assert.equal(e.control.rollbacks.length, 0);
+    assert.equal(e.control.supplementQueries.length, 0);
   }
 });
 
-test('already-cancelled recovery runs before blockers without a recovery reload', async () => {
-  const e = await setup();
-  e.page.configureLoadRecovery(TODAY, { status: 'cancelled', ledgerId: 'l' });
-  e.control.rollback = async () => ({ alreadyCancelled: true });
-  await e.page.handleTomorrowLoad();
-  assert.equal(e.control.rollbacks.length, 1);
-  assert.equal(e.control.rollbacks[0].staff, 'unknown');
-  assert.equal(e.control.loads, 1); // existing command preparation only
-  assert.deepEqual(e.control.events, ['load', 'rollback', 'blockers', 'modal']);
-  assert.equal(e.control.confirms.length, 0);
+test('no active supplements proceeds to blockers and staff without rollback or recovery reload', async () => {
+  for (const date of [TODAY, PAST]) {
+    const e = await setup();
+    e.page.configureLoadRecovery(date, { status: 'cancelled', ledgerId: 'l' });
+    e.control.activeSupplements = async () => [];
+    await e.page.handleTomorrowLoad(date);
+    assert.equal(e.control.supplementQueries.length, 1);
+    assert.equal(e.control.supplementQueries[0].date, date);
+    assert.equal(e.control.supplementQueries[0].ledgerId, 'l');
+    assert.equal(e.control.rollbacks.length, 0);
+    assert.equal(e.control.loads, 1); // existing command preparation only
+    assert.equal(e.control.renders, 0);
+    assert.deepEqual(e.control.events, ['load', 'find-supplements', 'blockers', 'modal']);
+    assert.equal(e.control.blockers[0].date, date);
+    assert.equal(e.control.modals.length, 1);
+    assert.equal(e.alerts.length, 0);
+  }
+});
+
+test('supplement query failure stops before rollback, blockers and staff dialog', async () => {
+  for (const date of [TODAY, PAST]) {
+    const e = await setup();
+    e.page.configureLoadRecovery(date, { status: 'cancelled', ledgerId: 'l' });
+    e.control.activeSupplements = async () => { throw Error('보충 원장 조회 실패'); };
+    await e.page.handleTomorrowLoad(date);
+    assert.equal(e.control.supplementQueries.length, 1);
+    assert.equal(e.control.rollbacks.length, 0);
+    assert.equal(e.control.blockers.length, 0);
+    assert.equal(e.control.deductions.length, 0);
+    assert.equal(e.control.modals.length, 0);
+    assert.equal(e.control.renders, 0);
+    assert.equal(e.alerts.length, 1);
+    assert.match(e.alerts[0], /보충 원장 조회 실패/);
+  }
 });
 
 test('recovery reloads before both blocker checks and deduction uses fresh cards', async () => {
@@ -147,13 +177,17 @@ test('recovery reloads before both blocker checks and deduction uses fresh cards
     };
     e.control.afterRollbackLoad = () => e.page.configureLoadRecovery(date, completion, fresh);
     await e.page.handleTomorrowLoad(date);
-    assert.deepEqual(e.control.events, ['load', 'rollback', 'load', 'render', 'load', 'blockers', 'modal']);
+    assert.deepEqual(e.control.events, ['load', 'find-supplements', 'rollback', 'load', 'render', 'load', 'blockers', 'modal']);
     assert.deepEqual(plain(e.control.blockers[0].cards), fresh);
+    assert.equal(e.control.renders, 1); // Recovery renders before the staff confirmation callback.
     await e.control.callback();
     assert.equal(e.control.blockers.length, 2);
     assert.deepEqual(plain(e.control.blockers[1].cards), fresh);
     assert.deepEqual(plain(e.control.deductions[0].recipeIds), ['freshA', 'freshB', 'other']);
     assert.equal(e.control.rollbacks.length, 1);
+    assert.equal(e.control.supplementQueries.length, 1);
+    assert.equal(e.control.supplementQueries[0].date, date);
+    assert.equal(e.control.renders, 2); // Successful production load renders again.
   }
 });
 

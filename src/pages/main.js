@@ -2888,6 +2888,9 @@ async function notifyProductionClosedDayError(error, date, action, notify = noti
 
 async function restoreLeftoverSupplements(runDate, completion, targetProductions) {
   if (completion?.status !== 'cancelled' || !completion.ledgerId) return false;
+  const { findActiveProductionSupplements } = await import('../services/productionSupplementLoad.js');
+  const supplements = await findActiveProductionSupplements({ db, date: runDate, ledgerId: completion.ledgerId });
+  if (supplements.length === 0) return false;
   const result = await rollbackCompletionAtomically(runDate, '취소 뒤 남은 보충 차감 복원',
     completion.staffName || 'unknown', { completion, productions: targetProductions });
   return result.restored === true;

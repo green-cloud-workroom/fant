@@ -184,6 +184,24 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
   });
 }
 
+// Read supplement evidence only; legacy cancelled completions need no parent ledger.
+async function productionSupplementCandidates({ db, date, ledgerId }) {
+  const completionPreview = await getDocFromServer(doc(db, 'productionCompletion', date));
+  const queried = await getDocsFromServer(query(collection(db, 'stockLedger'), where('parentLedgerId', '==', ledgerId)));
+  const candidates = new Map(queried.docs.map(s => [s.id, s]));
+  for (const id of completionPreview.data()?.supplementLedgerIds || []) {
+    if (!candidates.has(id)) candidates.set(id, await getDocFromServer(doc(db, 'stockLedger', id)));
+  }
+  const supplements = [...candidates.values()].filter(s => s.exists() && s.data().status === 'active'
+    && s.data().parentLedgerId === ledgerId && s.data().actionType === 'productionSupplementLoad');
+  return { completionPreview, candidates, supplements };
+}
+
+export async function findActiveProductionSupplements({ db, date, ledgerId }) {
+  const { supplements } = await productionSupplementCandidates({ db, date, ledgerId });
+  return supplements;
+}
+
 export async function atomicProductionRollback({ db, date, today = date, ledgerId, productionIds, staff, uid,
   reason, assertCurrent, confirmChanged }) {
   await assertCurrent();
@@ -193,14 +211,7 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
   const previewClosingBasis = closingBasis(closingPreview);
   const ledgerRef = doc(db, 'stockLedger', ledgerId), preview = await getDocFromServer(ledgerRef);
   if (!preview.exists()) throw Error('취소할 작업 원장이 없습니다.');
-  const completionPreview = await getDocFromServer(doc(db, 'productionCompletion', date));
-  const queried = await getDocsFromServer(query(collection(db, 'stockLedger'), where('parentLedgerId', '==', ledgerId)));
-  const candidates = new Map(queried.docs.map(s => [s.id, s]));
-  for (const id of completionPreview.data()?.supplementLedgerIds || []) {
-    if (!candidates.has(id)) candidates.set(id, await getDocFromServer(doc(db, 'stockLedger', id)));
-  }
-  const supplements = [...candidates.values()].filter(s => s.exists() && s.data().status === 'active'
-    && s.data().parentLedgerId === ledgerId && s.data().actionType === 'productionSupplementLoad');
+  const { completionPreview, candidates, supplements } = await productionSupplementCandidates({ db, date, ledgerId });
   supplements.sort((a, b) => {
     const at = a.data().committedAt || a.data().timestamp, bt = b.data().committedAt || b.data().timestamp;
     return at && bt ? at.toMillis() - bt.toMillis() || a.id.localeCompare(b.id) : a.id.localeCompare(b.id);

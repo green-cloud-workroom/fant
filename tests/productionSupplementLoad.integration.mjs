@@ -39,7 +39,7 @@ try {
   assert.equal(appStub.__I25_STUB__, true, 'app loader hook must intercept browser bootstrap');
   assert.equal(appStub.currentUser.uid, 'office');
 
-  const { atomicProductionLoad, atomicProductionRollback } = await import('../src/services/atomicProductionCommand.js');
+  const { atomicProductionLoad, atomicProductionRollback, findActiveProductionSupplements } = await import('../src/services/atomicProductionCommand.js');
   const { buildProductionLoad } = await import('../src/services/productionLoadPlan.js');
   const { runProductionOrderTransaction } = await import('../src/services/productionOrderTransaction.js');
   const { makeSupplementId } = await import('../src/utils/supplement.js');
@@ -105,17 +105,17 @@ try {
   };
 
   // 1. D loads only pA for the next production business day T.
-  const load = (productionIds = ['pA'], recipeIds = ['rA']) => atomicProductionLoad({
-    db, date: D, productionIds, recipeIds, stockIds: ['lot'],
+  const load = (productionIds = ['pA'], recipeIds = ['rA'], database = db, uid = 'office') => atomicProductionLoad({
+    db: database, date: D, productionIds, recipeIds, stockIds: ['lot'],
     assertCurrent: async () => {},
     build: args => buildProductionLoad({
-      ...args, db, today: D, nextBizDay: T, staffName,
+      ...args, db: database, today: D, nextBizDay: T, staffName,
       notify: message => { throw new Error(message); },
-      recordMeatLog: entry => args.writer.addDoc(collection(db, 'meatLogs'), {
-        ...entry, uid: 'office', timestamp: serverTimestamp(),
+      recordMeatLog: entry => args.writer.addDoc(collection(database, 'meatLogs'), {
+        ...entry, uid, timestamp: serverTimestamp(),
       }),
-      recordActivity: entry => args.writer.addDoc(collection(db, 'activityLogs'), {
-        ...entry, uid: 'office', timestamp: serverTimestamp(),
+      recordActivity: entry => args.writer.addDoc(collection(database, 'activityLogs'), {
+        ...entry, uid, timestamp: serverTimestamp(),
         details: { ...entry.details, app: 'production' }, acknowledged: false, read: false,
       }),
     }),
@@ -153,8 +153,8 @@ try {
       acknowledged: false, read: false,
     }),
   });
-  const rollback = (ledgerId, confirmChanged = async () => { throw Error('Unexpected stock drift'); }, productionIds = ['pA']) => atomicProductionRollback({
-    db, date: D, today: X, ledgerId, productionIds, staff: staffName, uid: 'office',
+  const rollback = (ledgerId, confirmChanged = async () => { throw Error('Unexpected stock drift'); }, productionIds = ['pA'], database = db, uid = 'office') => atomicProductionRollback({
+    db: database, date: D, today: X, ledgerId, productionIds, staff: staffName, uid,
     reason: 'I25-R1 취소', assertCurrent: async () => {}, confirmChanged,
   });
   const remaining = async () => (await read('meatStocks/lot')).remaining;
@@ -162,6 +162,7 @@ try {
   const dump = async () => Object.fromEntries(await Promise.all([
     'meatStocks', 'bagTypes', 'meatLogs', 'bagLogs', 'stockLedger', 'productionCompletion',
     'productions', 'activityLogs', 'supplementStock', 'supplementLogs', 'supplementContractProofs', 'productionOrderDays',
+    'recipes', 'supplementTypes', 'closings', 'holidays',
   ].map(async name => [name, (await rows(name)).sort((a, b) => a.id.localeCompare(b.id))])));
   const assertNoWrites = async (call, expected) => {
     const before = await dump();
@@ -468,6 +469,9 @@ try {
     error => error.code === 'production/closed-day');
   assert.equal(await remaining(), 4000);
   await patch(`closings/${D}`, { status: 'released' });
+  const activeOrphans = await findActiveProductionSupplements({ db, date: D, ledgerId: orphanParent.ledgerId });
+  assert.deepEqual(activeOrphans.map(s => s.id), [orphan.ledgerId]);
+  checks.push('R6-3: active orphan supplement found before real restoring rollback');
   assert.deepEqual(await rollback(orphanParent.ledgerId, async () => true, ['pA', 'pB']),
     { restored: true, orphanSupplements: 1, movementLogs: 1 });
   assert.equal(await remaining(), 5000);
@@ -632,6 +636,75 @@ try {
   assert.deepEqual(await read('stockLedger/manual'), guardedManual);
   assert.deepEqual(await read('stockLedger/foreign'), guardedForeign);
   checks.push('R5-B: ignore unrelated ledger references; omitted productionIds uses parent cards');
+
+  // R6-1. Main's cancelled-load order under every client role, with real cancellation.
+  for (const role of ['admin', 'office', 'production']) {
+    await reset();
+    await addCard('pRaw', 'rRaw', 1, true);
+    const roleDb = env.authenticatedContext(role, { app: ['production'], roles: { production: role } }).firestore();
+    const ids = ['pA', 'pRaw'], recipes = ['rA', 'rRaw'];
+    const first = await load(ids, recipes, roleDb, role);
+    assert.ok(first.ledgerId);
+    assert.equal(await remaining(), 2000);
+    assert.equal((await read('bagTypes/bag')).currentQty, 80);
+    assert.equal((await rollback(first.ledgerId, undefined, ids, roleDb, role)).restored, true);
+    assert.equal((await read(`productionCompletion/${D}`)).status, 'cancelled');
+    assert.equal(await remaining(), 5000);
+    assert.equal((await read('bagTypes/bag')).currentQty, 100);
+    const beforeCheck = await dump(); // all seeded/touched collections, including stock and logs
+    const found = await findActiveProductionSupplements({ db: roleDb, date: D, ledgerId: first.ledgerId });
+    assert.equal(found.length, 0, `${role}: cancelled completion has no active supplements`);
+    const afterCheck = await dump();
+    assert.deepEqual(Object.fromEntries(Object.entries(afterCheck).map(([name, docs]) => [name, docs.length])),
+      Object.fromEntries(Object.entries(beforeCheck).map(([name, docs]) => [name, docs.length])));
+    assert.deepEqual(afterCheck, beforeCheck, `${role}: confirmation writes no documents or stock`);
+    // Zero supplements: directly reload, without a second rollback.
+    const reloaded = await load(ids, recipes, roleDb, role);
+    assert.ok(reloaded.ledgerId);
+    assert.notEqual(reloaded.ledgerId, first.ledgerId);
+    assert.equal(await remaining(), 2000);
+    assert.equal((await read('bagTypes/bag')).currentQty, 80);
+    const allLedgers = await rows('stockLedger');
+    assert.equal(allLedgers.length, 2);
+    assert.deepEqual(allLedgers.filter(row => row.status === 'active').map(row => row.id), [reloaded.ledgerId]);
+    assert.equal((await read(`stockLedger/${first.ledgerId}`)).status, 'rolledBack');
+    const completion = await read(`productionCompletion/${D}`);
+    assert.equal(completion.status, 'completed');
+    assert.equal(completion.ledgerId, reloaded.ledgerId);
+    for (const id of ids) assert.equal((await read(`productions/${id}`)).lockedByCompletion, true);
+    checks.push(`R6-1 ${role}: load, real rollback, read-only zero supplement check and reload permitted by Rules`);
+  }
+
+  // R6-2. Legacy cancelled data must not force parent validation on reload.
+  for (const mode of ['missing-parent', 'missing-productionIds', 'active-parent']) {
+    await reset();
+    const first = await load();
+    await rollback(first.ledgerId);
+    const parentPath = `stockLedger/${first.ledgerId}`;
+    if (mode === 'missing-parent') {
+      await remove(parentPath);
+      await assert.rejects(() => rollback(first.ledgerId), /\uCDE8\uC18C\uD560 \uC791\uC5C5 \uC6D0\uC7A5\uC774 \uC5C6\uC2B5\uB2C8\uB2E4/);
+    } else if (mode === 'missing-productionIds') {
+      const { productionIds, ...oldLedger } = await read(parentPath);
+      await env.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), parentPath), oldLedger));
+    } else {
+      await patch(parentPath, { status: 'active' });
+    }
+    assert.equal((await read(`productionCompletion/${D}`)).status, 'cancelled');
+    const beforeCheck = await dump();
+    assert.equal((await findActiveProductionSupplements({ db, date: D, ledgerId: first.ledgerId })).length, 0);
+    assert.deepEqual(await dump(), beforeCheck);
+    const reloaded = await load(); // main skips rollback after the zero-result check
+    assert.ok(reloaded.ledgerId);
+    assert.notEqual(reloaded.ledgerId, first.ledgerId);
+    assert.equal(await remaining(), 3000);
+    assert.equal((await read('bagTypes/bag')).currentQty, 100);
+    const completion = await read(`productionCompletion/${D}`);
+    assert.equal(completion.status, 'completed');
+    assert.equal(completion.ledgerId, reloaded.ledgerId);
+    assert.equal((await read('productions/pA')).lockedByCompletion, true);
+    checks.push(`R6-2 ${mode}: zero active supplements bypass parent rollback and reload succeeds`);
+  }
 
   assert.deepEqual(roleFailures, [], 'Role failures require Rules review; see printed errors');
   console.log(JSON.stringify({ passed: true, checks }, null, 2));

@@ -1,6 +1,7 @@
 import { collection, doc, query, where, getDocFromServer, getDocsFromServer } from 'firebase/firestore';
 import { atomicProductionSupplement } from './atomicProductionCommand.js';
 import { stageProductionDeduction } from './productionLoadPlan.js';
+export { findActiveProductionSupplements } from './atomicProductionCommand.js';
 
 // Recording callbacks follow the existing service signature (entry, { writer }).
 // They must use that staged writer so retries and shortages cannot leak writes.
