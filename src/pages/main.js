@@ -8,6 +8,7 @@ import { escapeHtml, recipeColor } from '../utils/html.js';
 import { displayActivity } from '../utils/activityDisplay.js';
 import { isClosingLogPending } from '../services/closingChecksLogic.js';
 import { isHistoryOnlyActivity } from '../domain/activityLogPolicy.js';
+import { LATE_CARDS } from '../domain/productionCoverage.js';
 import { inventoryHandoffButton, bindInventoryHandoff } from '../services/inventoryHandoff.js';
 import { registerCloseModal } from '../utils/modalManager.js';
 import { createReadScope } from '../services/readScope.js';
@@ -554,6 +555,7 @@ function renderMainLayout() {
   // 차단 영역의 점프 버튼 (기존 알림 카드와 동일 동작)
   document.querySelectorAll('.alert-card-jump').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (btn.dataset.refreshDate) { handleRefreshCompletion(btn.dataset.refreshDate); return; }
       if([4,5,6].includes(Number(btn.dataset.blocker))) {
         showClosingLogsModal(btn.dataset.date,Number(btn.dataset.blocker));return;
       }
@@ -1181,6 +1183,16 @@ function renderBlockerArea(data = blockingData) {
 
   // 차단 항목 (빨강)
   (data.items || []).forEach(it => {
+    if (it.code === LATE_CARDS) {
+      cards.push(`
+      <div class="alert-card alert-card-blocker">
+        <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
+        ${(it.details || []).map(detail => `<div>${escapeHtml(detail)}</div>`).join('')}
+        <button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-refresh-date="${escapeHtml(data.date || getToday())}">다시 반영하기 →</button>
+      </div>
+      `);
+      return;
+    }
     cards.push(`
       <div class="alert-card alert-card-blocker">
         <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
@@ -2762,6 +2774,16 @@ function renderQuickInfo(isCompleted) {
 
   // 1. 차단 항목 (빨강) — getAllBlockingItems 결과
   blockingData.items.forEach(it => {
+    if (it.code === LATE_CARDS) {
+      cards.push(`
+      <div class="alert-card alert-card-blocker">
+        <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
+        ${(it.details || []).map(detail => `<div>${escapeHtml(detail)}</div>`).join('')}
+        <button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-refresh-date="${escapeHtml(blockingData.date || getToday())}">다시 반영하기 →</button>
+      </div>
+      `);
+      return;
+    }
     cards.push(`
       <div class="alert-card alert-card-blocker">
         <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
@@ -3099,11 +3121,11 @@ async function executeProductionLoad(today, staffName, targetProductions = nextP
   }
 }
 
-async function rollbackCompletionAtomically(today, reason, staff) {
-  const epoch = sessionStore.epoch, uid = currentUser?.uid, ledgerId = completionDoc?.ledgerId;
+async function rollbackCompletionAtomically(today, reason, staff, source = { completion: completionDoc, productions: nextProductions }) {
+  const epoch = sessionStore.epoch, uid = currentUser?.uid, ledgerId = source.completion?.ledgerId;
   if (!ledgerId) throw Error('생산 완료 원장을 확인해주세요.');
   const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid || sessionStore.epoch !== epoch) throw Error('로그인 상태가 변경됐습니다.'); };
-  return atomicProductionRollback({ db, date:today, ledgerId, productionIds:nextProductions.map(p=>p.id),
+  return atomicProductionRollback({ db, date:today, ledgerId, productionIds:source.productions.map(p=>p.id),
     staff, uid, reason, assertCurrent, confirmChanged: item => showConfirmModal({ title:'재고 변동 감지',
       message: item.label + ' 재고가 변경됐습니다. 이 작업의 차감분만 복원할까요? 모든 항목을 함께 처리합니다.',
       confirmText:'복원', danger:true }) });
@@ -3152,29 +3174,44 @@ async function handleCancelCompletion() {
 //   흐름: 1) 롤백 → 2) 차단 5조건 재검사 → 3) 담당자 재선택 → 4) 재차감 → 5) 사무 로그 발행
 //   권한: 모든 role (admin + office + production) — 운영자 결정
 //   차단 발견 시: 롤백 완료 상태로 두고 함수 종료. 사용자가 차단 처리 후 [내일생산불러오기]로 재마감.
-async function handleRefreshCompletion() {
+async function handleRefreshCompletion(runDate) {
+  const today = getToday();
+  const date = (typeof runDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(runDate)) ? runDate : today;
+  const isRetro = date !== today;
+  const selectTarget = () => !isRetro
+    ? { completion: completionDoc, productions: nextProductions }
+    : (overdueClosingDate === date ? { completion: overdueCompletionDoc, productions: overdueNextProductions } : null);
+  const notifyTargetChanged = () => {
+    renderMainLayout();
+    alert('차감 복원은 완료됐습니다.\n화면 기준 날짜가 바뀌어 재차감을 이어가지 못했습니다. 메인에서 [내일생산불러오기]로 다시 진행해주세요.');
+  };
+  const permissionMessage = '새로고침은 대표/사무실 계정만 가능합니다.\n대표/사무실 계정에 다시 반영을 요청해주세요.';
   let confirmCurrent;
-  try { confirmCurrent = await prepareMainCommand(['admin','office']); } catch (error) { alert(staffError(error)); return; }
+  try { confirmCurrent = await prepareMainCommand(['admin','office']); } catch (error) { alert(currentUserRole === 'production' ? permissionMessage : staffError(error)); return; }
   // [권한 매트릭스 E3] production은 메인 새로고침(ledger 롤백+재차감) 불가
   if (currentUserRole !== 'admin' && currentUserRole !== 'office') {
-    alert('새로고침은 대표/사무실 계정만 가능합니다.');
+    alert(permissionMessage);
     return;
   }
 
-  if (completionDoc?.status !== 'completed') {
+  let target = selectTarget();
+  if (!target) {
+    alert('이 날짜는 메인의 처리 필요 날짜가 아닙니다. 메인을 새로 불러온 뒤 다시 진행해주세요.');
+    return;
+  }
+  if (target.completion?.status !== 'completed') {
     alert('마감 상태에서만 새로고침이 가능합니다.');
     return;
   }
-  if (nextProductions.length === 0) {
+  if (target.productions.length === 0) {
     alert('다음 영업일에 등록된 생산이 없습니다.');
     return;
   }
 
-  const entryDate = getToday();
-  if (await blockProductionClosedDay(entryDate, '내일생산불러오기 새로고침')) return;
+  if (await blockProductionClosedDay(date, '내일생산불러오기 새로고침')) return;
   const __c = await showConfirmModal({
     title: '내일생산불러오기 새로고침',
-    message: '기존 차감을 복원하고 변경된 다음 영업일 생산 기준으로 다시 차감합니다.\n진행하시겠습니까?',
+    message: (isRetro ? `${date} 실행분입니다.\n` : '') + '기존 차감을 복원하고 변경된 다음 영업일 생산 기준으로 다시 차감합니다.\n진행하시겠습니까?',
     confirmText: '진행',
     danger: false,
   });
@@ -3190,21 +3227,22 @@ async function handleRefreshCompletion() {
   });
   if (reason === null || !reason) return;
 
-  const today = getToday();
   try { await confirmCurrent(); } catch (error) { alert(staffError(error)); return; }
-  const oldStaffName = completionDoc?.staffName || 'unknown';
-  const productionBatchId = completionDoc?.executionId || `productionCompletion:${completionDoc?.runDate || today}`;
+  const oldStaffName = target.completion?.staffName || 'unknown';
+  const productionBatchId = target.completion?.executionId || `productionCompletion:${target.completion?.runDate || date}`;
 
   let transactionReturned = false;
   try {
-    await rollbackCompletionAtomically(today, `새로고침 롤백 - ${reason}`, oldStaffName);
+    await rollbackCompletionAtomically(date, `새로고침 롤백 - ${reason}`, oldStaffName, target);
     transactionReturned = true;
 
     // 데이터 다시 로드 — 재검사 정확하게
     await loadAllData();
+    target = selectTarget();
+    if (!target) { notifyTargetChanged(); return; }
 
     // === 2단계: 차단 5조건 재검사 (롤백된 재고 상태 기준) ===
-    const blockers = await gatherTomorrowLoadBlockers(today);
+    const blockers = await gatherTomorrowLoadBlockers(date, target.productions);
     if (blockers.length > 0) {
       renderMainLayout();
       alert('차감 복원은 완료됐습니다.\n차단 항목이 발견되어 재차감을 진행할 수 없습니다.\n차단 항목 처리 후 [내일생산불러오기] 버튼으로 다시 진행해주세요.');
@@ -3219,7 +3257,7 @@ async function handleRefreshCompletion() {
     showModal(`
       <h3 class="modal-title">새로고침 — 담당자 선택</h3>
       <p style="font-size:12px;color:#888;margin-bottom:16px;">
-        차감 복원 완료. 다음 영업일(${getNextBusinessDay(today)}) 생산 기준으로 재차감합니다.
+        차감 복원 완료. 다음 영업일(${getNextBusinessDay(date)}) 생산 기준으로 재차감합니다.
       </p>
       <div class="form-group">
         <label>담당자 *</label>
@@ -3240,7 +3278,9 @@ async function handleRefreshCompletion() {
       closeModal();
 
       // === 4단계: 재차감 ===
-      const result = await executeProductionLoad(today, newStaff, nextProductions, date => {
+      const latestTarget = selectTarget();
+      if (!latestTarget) { notifyTargetChanged(); return; }
+      const result = await executeProductionLoad(date, newStaff, latestTarget.productions, date => {
         alert(`차감 복원은 완료됐고, ${date}가 마감되어 재차감은 진행하지 못했습니다.\n상단의 [마감해제]로 ${date} 마감을 해제한 뒤 [내일생산불러오기]로 다시 진행해주세요.`);
       });
       if (result === PRODUCTION_CLOSED_DAY) return;
@@ -3252,14 +3292,14 @@ async function handleRefreshCompletion() {
         await recordActivity({
           action: 'closing',
           subAction: 'refresh',
-          date: today,
+          date: date,
           staff: newStaff,
           message: `🔄 내일생산불러오기 새로고침 — 사유: ${reason} / 담당: ${newStaff} (이전 담당: ${oldStaffName})`,
           details: {
             previousStaff: oldStaffName,
             newStaff,
             reason,
-            runDate: getNextBusinessDay(today),
+            runDate: getNextBusinessDay(date),
           },
         });
         // [묶음 6E-3] 신규 로그 즉시 화면 반영 — loadCombinedLogs로 데이터 다시 받고 패널만 재렌더
@@ -3272,7 +3312,7 @@ async function handleRefreshCompletion() {
 
   } catch (err) {
     console.error('[6E-3] 새로고침 실패:', err);
-    if (transactionReturned || !await notifyProductionClosedDayError(err, today, '내일생산불러오기 새로고침')) {
+    if (transactionReturned || !await notifyProductionClosedDayError(err, date, '내일생산불러오기 새로고침')) {
       alert('오류가 발생했습니다: ' + staffError(err));
     }
     await loadAllData();

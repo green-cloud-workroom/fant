@@ -977,6 +977,7 @@ async function showProductionForm(production, draft=null) {
       data.freezePanQty = (recipe.freezePanCountPerUnit || 0) * qty;
     }
 
+    const wasAlreadyLoaded = isNew && productions.some(p => p.lockedByCompletion === true);
     if (isNew) {
       data.createdAt = new Date();
       data.mutationToken = newProductionWriteToken();
@@ -1013,6 +1014,7 @@ async function showProductionForm(production, draft=null) {
     if(!command.isCurrent())return;
     refreshProductionCardsView();
     showStatus(isNew ? '저장 완료!' : '수정 완료!');
+    if (wasAlreadyLoaded) alert('이 날짜는 이미 내일생산불러오기가 끝났습니다.\n방금 추가한 생산은 원료·봉투 차감에 아직 반영되지 않았습니다.\n메인 화면의 [다시 반영하기] 또는 [새로고침]으로 반영해야 마감할 수 있습니다.');
     if(isNew&&document.getElementById('pf_continue')?.checked){
       return {continueWith:{date:selectedDate,recipeId,qty,direct:qtySelect.value==='custom'}};
     }
