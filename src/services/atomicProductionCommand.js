@@ -1,4 +1,4 @@
-import { collection, doc, getDocFromServer, getDocsFromServer, query, where, runTransaction, serverTimestamp, arrayUnion } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, getDocsFromServer, query, where, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { newProductionWriteToken } from '../utils/productionWriteToken.js';
 
 export const PRODUCTION_CLOSED_DAY = 'production/closed-day';
@@ -172,7 +172,10 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
     });
     await writer.updateDoc(productionRef, { lockedByCompletion: true });
     if (!runClosing.exists() || runClosing.data().status !== 'closed') {
-      await writer.updateDoc(completionRef, { supplementLedgerIds: arrayUnion(ledgerRef.id) });
+      const supplementLedgerIds = Array.isArray(completed.supplementLedgerIds) ? completed.supplementLedgerIds : [];
+      if (!supplementLedgerIds.includes(ledgerRef.id)) {
+        await writer.updateDoc(completionRef, { supplementLedgerIds: [...supplementLedgerIds, ledgerRef.id] });
+      }
     }
     validate(staged.get(ledgerRef.path));
     await assertCurrent();

@@ -1,3 +1,6 @@
+import { runProductionSupplement } from '../services/productionSupplementLoad.js';
+import { recordMeatLog } from '../services/meatLogs.js';
+import { recordActivity } from '../services/activityLogs.js';
 import {staffError} from '../utils/staffText.js';
 import { escapeHtml, recipeColor } from '../utils/html.js';
 import {showStatus} from '../utils/statusToast.js';
@@ -977,7 +980,7 @@ async function showProductionForm(production, draft=null) {
       data.freezePanQty = (recipe.freezePanCountPerUnit || 0) * qty;
     }
 
-    const wasAlreadyLoaded = isNew && productions.some(p => p.lockedByCompletion === true);
+    let supplementApplied = false;
     if (isNew) {
       data.createdAt = new Date();
       data.mutationToken = newProductionWriteToken();
@@ -1001,6 +1004,25 @@ async function showProductionForm(production, draft=null) {
         console.error('[production] save failed:',err);
         alert(getSupplementSaveErrorMessage(staffError(err),err.supplementName));return;
       }
+      try {
+        const uid = currentUser?.uid;
+        const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid) throw Error('로그인 상태가 변경됐습니다. 새로고침해주세요.'); };
+        const result = await runProductionSupplement({ db, productionId: productionRef.id, today: getToday(),
+          staffName: staff, uid, assertCurrent, recordMeatLog, recordActivity });
+        if (result.executionId && result.ledgerId) supplementApplied = true;
+        else if (result.alreadyCovered || result.skipped === 'no-completion') { /* 평소 저장과 동일 */ }
+        else if (result.skipped === 'shortage') {
+          alert('생산은 저장됐습니다.\n' + result.message + '\n재고를 채운 뒤 메인 화면의 [다시 반영하기]로 차감해야 마감할 수 있습니다.');
+        } else if (result.skipped === 'run-day-closed') {
+          alert('생산은 저장됐습니다.\n오늘 날짜가 이미 마감되어 원료·봉투는 차감하지 못했습니다.\n오늘 마감을 해제한 뒤 메인 화면의 [다시 반영하기]로 차감해주세요.');
+        } else {
+          console.error('[production] supplement incomplete:', result);
+          alert('생산은 저장됐습니다.\n원료·봉투 추가 차감은 완료하지 못했습니다. 메인 화면의 [다시 반영하기]로 다시 시도해주세요.');
+        }
+      } catch (error) {
+        console.error('[production] supplement failed:', error);
+        alert('생산은 저장됐습니다.\n원료·봉투 추가 차감은 완료하지 못했습니다. 메인 화면의 [다시 반영하기]로 다시 시도해주세요.');
+      }
     } else {
       await runProductionOrderTransaction({db,date:selectedDate,command,actorUid:currentUser?.uid,prepare:async ({transaction,rows})=>{
         const mutationToken=await assertProductionUnchanged(transaction,production,recipe);
@@ -1013,8 +1035,7 @@ async function showProductionForm(production, draft=null) {
     // 날짜 순서와 회차/차수는 위 단일 거래에서 함께 확정한다.
     if(!command.isCurrent())return;
     refreshProductionCardsView();
-    showStatus(isNew ? '저장 완료!' : '수정 완료!');
-    if (wasAlreadyLoaded) alert('이 날짜는 이미 내일생산불러오기가 끝났습니다.\n방금 추가한 생산은 원료·봉투 차감에 아직 반영되지 않았습니다.\n메인 화면의 [다시 반영하기] 또는 [새로고침]으로 반영해야 마감할 수 있습니다.');
+    showStatus((isNew ? '저장 완료!' : '수정 완료!') + (supplementApplied ? ' 원료·봉투 추가 차감 완료' : ''));
     if(isNew&&document.getElementById('pf_continue')?.checked){
       return {continueWith:{date:selectedDate,recipeId,qty,direct:qtySelect.value==='custom'}};
     }

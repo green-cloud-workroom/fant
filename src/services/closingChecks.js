@@ -15,6 +15,7 @@ import { getEarliestUnclosedWorkday, isDateClosed } from '../closing.js';
 import {
   DEFAULT_CLOSING_FLAGS,
   judgeTomorrowProductionLoaded,
+  judgeOwnProductionCovered,
   judgeFrozenOrdersConfirmed,
   judgeSchedulesProcessed,
   judgeEggOutputForProduction,
@@ -41,14 +42,15 @@ async function preloadClosingRows(dates, scope) {
   const wanted = {
     productions: [...new Set([...dates, ...nextDates])],
     productionCompletion: dates,
+    productionCompletionByTarget: dates,
     frozenPanStock: dates,
     schedules: dates,
     eggLogs: dates,
   };
   const names = Object.keys(wanted);
   const batches = await Promise.all(names.map(async name => {
-    const field = name === 'productionCompletion' ? 'runDate' : 'date';
-    const snap = await scope.getDocs(query(collection(db, name), where(field, 'in', wanted[name])));
+    const field = name === 'productionCompletionByTarget' ? 'targetProductionDate' : name === 'productionCompletion' ? 'runDate' : 'date';
+    const snap = await scope.getDocs(query(collection(db, name === 'productionCompletionByTarget' ? 'productionCompletion' : name), where(field, 'in', wanted[name])));
     const byDate = new Map(wanted[name].map(date => [date, []]));
     for (const item of snap.docs) {
       const row = { ...item.data(), id: item.id };
@@ -68,12 +70,43 @@ export async function checkTomorrowProductionLoaded(dateStr, scope = createReadS
     readDateRows('productionCompletion', dateStr, scope, 'runDate'),
   ]);
 
-  const completed = completions.filter(row => row.runDate === dateStr && row.status === 'completed' && typeof row.ledgerId === 'string' && row.ledgerId.trim().length > 0 && !row.ledgerId.includes('/'));
-  const ledgers = nextDayProductions.length ? await Promise.all(completed.map(async row => {
-    const snapshot = await scope.getDoc(doc(db, 'stockLedger', row.ledgerId));
+  const ledgers = await readCoverageLedgers(nextDayProductions, completions.filter(row => row.runDate === dateStr), scope);
+  return judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr, ledgers);
+}
+
+async function readCoverageLedgers(cards, completions, scope) {
+  if (!cards.length) return [];
+  const completed = completions.filter(row => row.status === 'completed' && typeof row.ledgerId === 'string'
+    && row.ledgerId.trim().length > 0 && !row.ledgerId.includes('/'));
+  const parents = (await Promise.all([...new Set(completed.map(row => row.ledgerId))].map(async id => {
+    const snapshot = await scope.getDoc(doc(db, 'stockLedger', id));
     return snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } : null;
-  })) : [];
-  return judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr, ledgers.filter(Boolean));
+  }))).filter(Boolean);
+  const supplements = await Promise.all(parents.map(async parent => {
+    if (!Array.isArray(parent.productionIds) || cards.every(card => parent.productionIds.includes(card.id))) return [];
+    const snap = await scope.getDocs(query(collection(db, 'stockLedger'), where('parentLedgerId', '==', parent.id)));
+    return snap.docs.map(item => ({ ...item.data(), id: item.id }));
+  }));
+  return [...parents, ...supplements.flat()];
+}
+
+export async function checkOwnProductionCovered(dateStr, scope = createReadScope()) {
+  const cards = (await readDateRows('productions', dateStr, scope))
+    .filter(card => card.date === dateStr && card.status !== 'deleted');
+  if (!cards.length) return judgeOwnProductionCovered([], [], dateStr);
+  // closingRows.productionCompletion is indexed by runDate, never targetProductionDate.
+  const cached = scope.closingRows?.productionCompletionByTarget;
+  let rows;
+  if (cached?.has(dateStr)) {
+    rows = cached.get(dateStr);
+  } else {
+    const snap = await scope.getDocs(query(collection(db, 'productionCompletion'), where('targetProductionDate', '==', dateStr)));
+    rows = snap.docs.map(item => ({ ...item.data(), id: item.id }));
+  }
+  const completions = rows
+    .filter(row => row.targetProductionDate === dateStr && row.status === 'completed');
+  const ledgers = await readCoverageLedgers(cards, completions, scope);
+  return judgeOwnProductionCovered(cards, completions, dateStr, ledgers);
 }
 
 /**
@@ -221,6 +254,7 @@ export async function getAllBlockingItems(dateStr, scope = createServerReadScope
     item6,
     item7,
     item8,
+    item9,
     warn1,
     warn2,
     warn3,
@@ -235,6 +269,7 @@ export async function getAllBlockingItems(dateStr, scope = createServerReadScope
     checkOfficeLogsAcknowledged(dateStr, scope),
     checkEggOutputForProduction(dateStr, scope),
     checkProductReceiptsCompleted(dateStr, scope),
+    checkOwnProductionCovered(dateStr, scope),
     checkNoTomorrowProduction(dateStr, scope),
     checkBagMinimumStock(scope),
     checkMeatMinimumStock(scope),
@@ -251,6 +286,7 @@ export async function getAllBlockingItems(dateStr, scope = createServerReadScope
     item6,
     item7,
     item8,
+    item9,
     warn1,
     warn2,
     warn3,

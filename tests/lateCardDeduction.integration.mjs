@@ -11,7 +11,7 @@ const { fileURLToPath } = await import('node:url');
 const { initializeTestEnvironment } = await import('@firebase/rules-unit-testing');
 const {
   collection, doc, setDoc, getDocFromServer, getDocsFromServer,
-  runTransaction, serverTimestamp, deleteDoc,
+  runTransaction, serverTimestamp, deleteDoc, deleteField,
 } = await import('firebase/firestore');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -44,6 +44,9 @@ try {
 
   const { atomicProductionLoad, atomicProductionRollback } = await import('../src/services/atomicProductionCommand.js');
   const { buildProductionLoad } = await import('../src/services/productionLoadPlan.js');
+  const { runProductionSupplement } = await import('../src/services/productionSupplementLoad.js');
+  const { recordMeatLog } = await import('../src/services/meatLogs.js');
+  const { recordActivity } = await import('../src/services/activityLogs.js');
   const { runProductionOrderTransaction } = await import('../src/services/productionOrderTransaction.js');
   const { makeSupplementId } = await import('../src/utils/supplement.js');
   const { newProductionWriteToken } = await import('../src/utils/productionWriteToken.js');
@@ -297,6 +300,57 @@ try {
     assert.equal((await blocking()).totalBlocked, 0);
   }
   checks.push('invalid string and numeric ledger references pass without throwing');
+
+  // R2: both the run day D and production day T must see the same gap.
+  const lateItems = result => result.items.filter(item => item.code === 'late-cards');
+  const ownBlocking = () => getAllBlockingItems(T, createServerReadScope());
+  const supplementB = () => runProductionSupplement({ db, productionId: 'pB', today: T, staffName, uid: 'office',
+    assertCurrent: async () => {}, recordMeatLog, recordActivity });
+  for (const closedRun of [false, true]) {
+    await reset();
+    const parent = await load();
+    if (closedRun) await patch(`closings/${D}`, { status: 'closed' });
+    await addB();
+    const runGap = lateItems(await blocking());
+    assert.equal(runGap.length, 1);
+    assert.deepEqual(runGap[0].missingProductionIds, ['pB']);
+    const ownGap = lateItems(await ownBlocking());
+    assert.equal(ownGap.length, 1);
+    assert.equal(ownGap[0].id, 9);
+    assert.equal(ownGap[0].runDate, D);
+    assert.deepEqual(ownGap[0].missingProductionIds, ['pB']);
+    const supplemented = await supplementB();
+    assert.ok(supplemented.executionId && supplemented.ledgerId);
+    assert.equal((await read('meatStocks/lot')).remaining, 2000);
+    assert.deepEqual(lateItems(await blocking()), []);
+    assert.deepEqual(lateItems(await ownBlocking()), []);
+    if (!closedRun) {
+      await atomicProductionRollback({ db, date: D, today: T, ledgerId: parent.ledgerId,
+        productionIds: ['pA', 'pB'], staff: staffName, uid: 'office', reason: 'R2 보충 포함 복원',
+        assertCurrent: async () => {}, confirmChanged: async () => true });
+      assert.equal((await read('meatStocks/lot')).remaining, 5000);
+      const unloaded = (await blocking()).items.find(item => item.id === 1);
+      assert.ok(unloaded);
+      assert.match(unloaded.reason, /내일생산불러오기를 진행하지 않았습니다/);
+      assert.equal(unloaded.code, undefined);
+      assert.deepEqual(lateItems(await ownBlocking()), []);
+      assert.ok(!(await ownBlocking()).items.some(item => item.id === 9));
+    }
+    checks.push(`R2 D/T gap resolved by supplement, closedRun=${closedRun}`);
+  }
+
+  await reset();
+  const legacyParent = await load();
+  await patch(`stockLedger/${legacyParent.ledgerId}`, { productionIds: deleteField() });
+  await addB();
+  assert.deepEqual(lateItems(await blocking()), []);
+  assert.deepEqual(lateItems(await ownBlocking()), []);
+  checks.push('R2 legacy ledger passes both D and T');
+
+  await reset();
+  await addB();
+  assert.ok(!(await ownBlocking()).items.some(item => item.id === 9));
+  checks.push('R2 T without a completed load has no item9');
 
   console.log(JSON.stringify({ passed: true, checks }, null, 2));
 } finally {

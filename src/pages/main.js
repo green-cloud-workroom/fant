@@ -555,6 +555,7 @@ function renderMainLayout() {
   // 차단 영역의 점프 버튼 (기존 알림 카드와 동일 동작)
   document.querySelectorAll('.alert-card-jump').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (btn.dataset.supplementIds) { handleSupplementRetry(btn.dataset.supplementIds.split(',')); return; }
       if (btn.dataset.refreshDate) { handleRefreshCompletion(btn.dataset.refreshDate); return; }
       if([4,5,6].includes(Number(btn.dataset.blocker))) {
         showClosingLogsModal(btn.dataset.date,Number(btn.dataset.blocker));return;
@@ -1115,6 +1116,40 @@ const LOG_CATEGORY_OVERRIDE = {
   'meat:adjust': 'production',  // 원육 수동 조정 (3개 탭 모두) — 운영자 결정 ① A
 };
 
+let supplementRetryInProgress = false;
+async function handleSupplementRetry(productionIds) {
+  if (supplementRetryInProgress) return;
+  supplementRetryInProgress = true;
+  try {
+    try { await prepareMainCommand(); } catch (error) { alert(staffError(error)); return; }
+    const epoch = sessionStore.epoch, uid = currentUser?.uid;
+    const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid || sessionStore.epoch !== epoch) throw Error('로그인 상태가 변경됐습니다. 새로고침해주세요.'); };
+    let succeeded = 0, alreadyCovered = 0;
+    const messages = [];
+    for (const productionId of [...new Set(productionIds)]) {
+      try {
+        const card = [...productions, ...nextProductions, ...overdueProductions, ...overdueNextProductions, ...selectedDateProductions]
+          .find(row => row.id === productionId);
+        const { runProductionSupplement } = await import('../services/productionSupplementLoad.js');
+        const result = await runProductionSupplement({ db, productionId, today: getToday(),
+          staffName: card?.staffName || getMainRoleStaffLabel(), uid, assertCurrent,
+          recordMeatLog: writeProductionMeatLog, recordActivity: writeProductionActivity });
+        if (result.alreadyCovered) alreadyCovered++;
+        else if (result.executionId && result.ledgerId) succeeded++;
+        else if (result.skipped === 'shortage') messages.push(result.message);
+        else if (result.skipped === 'run-day-closed') messages.push('오늘 날짜가 마감되어 차감하지 못했습니다. 오늘 마감을 해제한 뒤 다시 시도해주세요.');
+        else if (result.skipped === 'no-completion') messages.push('불러오기가 취소된 상태입니다. [내일생산불러오기]로 진행해주세요.');
+        else messages.push('차감하지 못했습니다. 다시 시도해주세요.');
+      } catch (error) { console.error('[main] supplement failed:', error); messages.push(staffError(error)); }
+    }
+    alert([`원료·봉투 추가 차감 완료 ${succeeded}건, 이미 반영 ${alreadyCovered}건`, ...messages].join('\n'));
+    try {
+      if (!await loadAllData()) throw Error('화면이 변경되었습니다.');
+      renderMainLayout();
+    } catch (error) { console.error('보충 후 화면 갱신 실패:', error); alert('화면을 최신 상태로 갱신하지 못했습니다. 브라우저를 새로고침해 현재 상태를 확인해주세요.'); }
+  } finally { supplementRetryInProgress = false; }
+}
+
 // 확인 필수 (acknowledged 필수, 상단 고정 + [모두 확인]에서 제외)
 const REQUIRES_ACK_KEYS = new Set([
   'scheduleDue:trigger',     // 입고 예정일 도래 (자동 — 6C-3)
@@ -1188,7 +1223,8 @@ function renderBlockerArea(data = blockingData) {
       <div class="alert-card alert-card-blocker">
         <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
         ${(it.details || []).map(detail => `<div>${escapeHtml(detail)}</div>`).join('')}
-        <button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-refresh-date="${escapeHtml(data.date || getToday())}">다시 반영하기 →</button>
+        ${it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-supplement-ids="${escapeHtml(it.missingProductionIds.join(','))}">다시 반영하기 →</button>` : ''}
+        ${it.changedProductionIds?.length ? `<div>수량이 바뀐 생산은 [새로고침](대표·사무실)으로 전체 다시 차감해야 합니다.</div>${!it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-refresh-date="${escapeHtml(it.runDate || data.date || getToday())}">새로고침으로 다시 차감 →</button>` : ''}` : ''}
       </div>
       `);
       return;
@@ -1577,6 +1613,7 @@ function refreshLogPanels() {
   // 차단 영역 점프 버튼 + 로그 액션 다시 바인딩
   document.querySelectorAll('.main-panel-3 .alert-card-jump').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (btn.dataset.supplementIds) { handleSupplementRetry(btn.dataset.supplementIds.split(',')); return; }
       if (btn.dataset.refreshDate) { handleRefreshCompletion(btn.dataset.refreshDate); return; }
       if([4,5,6].includes(Number(btn.dataset.blocker))) {
         showClosingLogsModal(btn.dataset.date,Number(btn.dataset.blocker));return;
@@ -2780,7 +2817,8 @@ function renderQuickInfo(isCompleted) {
       <div class="alert-card alert-card-blocker">
         <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
         ${(it.details || []).map(detail => `<div>${escapeHtml(detail)}</div>`).join('')}
-        <button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-refresh-date="${escapeHtml(blockingData.date || getToday())}">다시 반영하기 →</button>
+        ${it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-supplement-ids="${escapeHtml(it.missingProductionIds.join(','))}">다시 반영하기 →</button>` : ''}
+        ${it.changedProductionIds?.length ? `<div>수량이 바뀐 생산은 [새로고침](대표·사무실)으로 전체 다시 차감해야 합니다.</div>${!it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-refresh-date="${escapeHtml(it.runDate || blockingData.date || getToday())}">새로고침으로 다시 차감 →</button>` : ''}` : ''}
       </div>
       `);
       return;
@@ -3126,7 +3164,7 @@ async function rollbackCompletionAtomically(today, reason, staff, source = { com
   const epoch = sessionStore.epoch, uid = currentUser?.uid, ledgerId = source.completion?.ledgerId;
   if (!ledgerId) throw Error('생산 완료 원장을 확인해주세요.');
   const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid || sessionStore.epoch !== epoch) throw Error('로그인 상태가 변경됐습니다.'); };
-  return atomicProductionRollback({ db, date:today, ledgerId, productionIds:source.productions.map(p=>p.id),
+  return atomicProductionRollback({ db, date:today, today:getToday(), ledgerId, productionIds:source.productions.map(p=>p.id),
     staff, uid, reason, assertCurrent, confirmChanged: item => showConfirmModal({ title:'재고 변동 감지',
       message: item.label + ' 재고가 변경됐습니다. 이 작업의 차감분만 복원할까요? 모든 항목을 함께 처리합니다.',
       confirmText:'복원', danger:true }) });

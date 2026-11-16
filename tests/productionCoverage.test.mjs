@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { LATE_CARDS, productionCardNeeds, judgeProductionCoverage } from '../src/domain/productionCoverage.js';
 // Reviewed chain: activityDisplay -> activityLogMessage/manualMovementLogic/staffText,
 // plus activityLogPolicy. These modules have no Firebase imports.
-import { judgeTomorrowProductionLoaded, aggregateBlockingItems } from '../src/services/closingChecksLogic.js';
+import { judgeTomorrowProductionLoaded, judgeOwnProductionCovered, aggregateBlockingItems } from '../src/services/closingChecksLogic.js';
 
 const D = '2026-10-23';
 const card = (id, grams, extra = {}) => ({
@@ -75,6 +75,9 @@ test('2kg load then 1kg addition carries blocking metadata and details', () => {
   assert.equal(result.code, LATE_CARDS);
   assert.equal(result.count, 1);
   assert.deepEqual(result.productionIds, ['pB']);
+  assert.deepEqual(result.missingProductionIds, ['pB']);
+  assert.ok(!('changedProductionIds' in result));
+  assert.equal(result.runDate, D);
   assert.deepEqual(result.details, ['추가: 품목 pB 1kg']);
   assert.match(result.reason, /추가된 다음 영업일 생산 1건/);
   assert.equal(aggregateBlockingItems({ item1: result }).items[0].code, LATE_CARDS);
@@ -102,6 +105,9 @@ test('quantity change requires per-card evidence', () => {
   assert.equal(result.count, 1);
   assert.deepEqual(result.productionIds, ['pA']);
   assert.deepEqual(result.details, ['변경: 품목 pA 2.5kg']);
+  assert.deepEqual(result.changedProductionIds, ['pA']);
+  assert.ok(!('missingProductionIds' in result));
+  assert.equal(result.runDate, D);
   assert.deepEqual(judge(cards, { id: 'l', productionIds: ['pA'] }), passed);
   assert.deepEqual(judge(cards, { ...ledger, productionNeeds: [] }), passed);
 });
@@ -181,4 +187,76 @@ test('epsilon, meat type sets, ingredient order, and bag evidence', () => {
   const evidence = { ...ledger, productionNeeds: [productionCardNeeds({ ...a, rawBoxQty: 1 }, { countBags: true })] };
   assert.equal(judge([{ ...a, rawBoxQty: 2 }], evidence).blocked, true);
   assert.deepEqual(judge([{ ...a, rawBoxQty: 2 }]), passed);
+});
+
+const T = '2026-10-26';
+const supplement = { id: 's', parentLedgerId: 'l', status: 'active', productionIds: ['pB'], productionNeeds: [productionCardNeeds(b)] };
+const own = (cards, completions = [{ ...completion, targetProductionDate: T }], ledgers = [ledger]) =>
+  judgeOwnProductionCovered(cards.map(row => ({ date: T, ...row })), completions, T, ledgers);
+
+test('only active supplements of an identified parent contribute coverage and needs', () => {
+  assert.deepEqual(judgeProductionCoverage([a, b], ledger, [supplement]), { comparable: true, missing: [], changed: [] });
+  for (const malformed of [null, 42, 'bad', [], {}, { ...supplement, status: 'rolledBack' },
+    { ...supplement, parentLedgerId: 'other' }, { ...supplement, productionIds: {} }]) {
+    assert.deepEqual(judgeProductionCoverage([a, b], ledger, [malformed]).missing, [b]);
+  }
+  const { id, ...legacyCall } = ledger;
+  assert.deepEqual(judgeProductionCoverage([a, b], legacyCall, [supplement]), judgeProductionCoverage([a, b], legacyCall));
+  assert.deepEqual(judgeProductionCoverage([a, b], ledger, null), judgeProductionCoverage([a, b], ledger));
+  assert.deepEqual(judgeProductionCoverage([a, b], ledger, [{ ...supplement, productionNeeds: {} }]).changed, []);
+});
+
+test('supplement evidence detects quantity changes and keeps malformed evidence rules', () => {
+  assert.deepEqual(judgeProductionCoverage([a, card('pB', 1500)], ledger, [supplement]).changed.map(row => row.id), ['pB']);
+  const bags = { ...supplement, productionNeeds: [productionCardNeeds({ ...b, rawBoxQty: 1 }, { countBags: true })] };
+  assert.deepEqual(judgeProductionCoverage([{ ...b, rawBoxQty: 2 }], ledger, [bags]).changed.map(row => row.id), ['pB']);
+  assert.deepEqual(judgeProductionCoverage([b], ledger, [{ ...supplement, productionNeeds: [{ productionId: 'pB', meat: null }] }]).changed, [b]);
+  assert.deepEqual(judgeProductionCoverage([b], { ...ledger, productionNeeds: null }, [supplement]).changed, []);
+  assert.deepEqual(judgeProductionCoverage([card('pB', 1500)], { ...ledger, productionNeeds: null }, [supplement]).changed.map(row => row.id), ['pB']);
+});
+
+test('both judgments carry missing and changed IDs only when present, plus runDate', () => {
+  for (const result of [judge([card('pA', 2500), b]), own([card('pA', 2500), b])]) {
+    assert.deepEqual(result.missingProductionIds, ['pB']);
+    assert.deepEqual(result.changedProductionIds, ['pA']);
+    assert.equal(result.runDate, D);
+    assert.deepEqual(result.productionIds, ['pB', 'pA']);
+  }
+  const missing = own([a, b]);
+  assert.equal(missing.reason, '내일생산불러오기 이후 추가된 오늘 생산 1건의 원료·봉투가 차감되지 않았습니다');
+  assert.deepEqual(missing.details, ['추가: 품목 pB 1kg']);
+  assert.ok(!('changedProductionIds' in missing));
+  const changed = own([card('pA', 2500)]);
+  assert.match(changed.reason, /수량이 바뀐 오늘 생산 1건/);
+  assert.ok(!('missingProductionIds' in changed));
+  assert.equal(own([a, b], [{ ...completion, runDate: '', id: D, targetProductionDate: T }]).runDate, D);
+});
+
+test('own day ignores absent, cancelled, other-date, missing and legacy completions', () => {
+  for (const completions of [[], [{ ...completion, targetProductionDate: T, status: 'cancelled' }],
+    [{ ...completion, targetProductionDate: D }]]) assert.deepEqual(own([a, b], completions), passed);
+  for (const ledgers of [[], [{ id: 'l' }], [{ id: 'l', productionIds: null }]]) {
+    assert.deepEqual(own([a, b], undefined, ledgers), passed);
+  }
+  assert.deepEqual(own([]), passed);
+  assert.deepEqual(own([a, { ...b, status: 'deleted' }, { ...b, date: D }]), passed);
+});
+
+test('both days accept supplemental coverage and examine each completed parent', () => {
+  assert.deepEqual(own([a, b], undefined, [ledger, supplement]), passed);
+  assert.deepEqual(judgeTomorrowProductionLoaded([a, b], [completion], D, [ledger, supplement]), passed);
+  assert.equal(own([a, b], [{ ...completion, ledgerId: 'old', targetProductionDate: T },
+    { ...completion, targetProductionDate: T }], [{ id: 'old' }, ledger]).blocked, true);
+});
+
+test('item9 uses the existing flag, appends last, and preserves optional metadata', () => {
+  const item9 = own([card('pA', 2500), b]);
+  const aggregated = aggregateBlockingItems({ item1: judge([a, b]), item9 });
+  assert.deepEqual(aggregated.items.map(row => row.id), [1, 9]);
+  assert.equal(aggregated.items[1].label, '추가 생산 원료 차감 미반영');
+  for (const key of ['code', 'productionIds', 'missingProductionIds', 'changedProductionIds', 'runDate']) {
+    assert.deepEqual(aggregated.items[1][key], item9[key]);
+  }
+  assert.equal(aggregateBlockingItems({ item9 }, { blockTomorrowProd: false }).totalBlocked, 0);
+  assert.deepEqual(aggregateBlockingItems({ item1: judge([a, b]) }), aggregateBlockingItems({ item1: judge([a, b]), item9: undefined }));
 });
