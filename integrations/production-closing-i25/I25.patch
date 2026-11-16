@@ -1,5 +1,5 @@
 diff --git a/integrations/production-closing-i25/src/lib/closingChecksLogic.js b/integrations/production-closing-i25/src/lib/closingChecksLogic.js
-index 81f986f..595254d 100644
+index 81f986f..22cbbdc 100644
 --- a/integrations/production-closing-i25/src/lib/closingChecksLogic.js
 +++ b/integrations/production-closing-i25/src/lib/closingChecksLogic.js
 @@ -1,3 +1,4 @@
@@ -89,7 +89,7 @@ index 81f986f..595254d 100644
   * @returns {{
   *   totalBlocked: number,
 - *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string }>
-+ *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string> }>
++ *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string>, missingProductionIds?: Array<string>, changedProductionIds?: Array<string>, runDate?: string }>
   * }}
   */
  export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLAGS) {
@@ -125,7 +125,7 @@ index 81f986f..595254d 100644
      }
    }
 diff --git a/integrations/production-closing-i25/src/lib/productionClosingChecks.ts b/integrations/production-closing-i25/src/lib/productionClosingChecks.ts
-index 1fe38da..87553f2 100644
+index 1fe38da..59248ae 100644
 --- a/integrations/production-closing-i25/src/lib/productionClosingChecks.ts
 +++ b/integrations/production-closing-i25/src/lib/productionClosingChecks.ts
 @@ -2,10 +2,11 @@ import {HttpsError} from 'firebase-functions/v2/https'
@@ -192,7 +192,7 @@ index 1fe38da..87553f2 100644
        item2: judgeFrozenOrdersConfirmed(frozenOrders || [], date),
        item3: judgeSchedulesProcessed(schedules || [], date),
        item4: judgeAutoRepackLogsAcknowledged(activity || [], date),
-@@ -79,6 +120,18 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
+@@ -79,6 +120,22 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
        item7: judgeEggOutputForProduction(todayProductions || [], eggs || [], date),
        item8: judgeProductReceiptsCompleted(todayProductions || [], date),
      }, flags)
@@ -203,9 +203,13 @@ index 1fe38da..87553f2 100644
 +          + (item.details.length > 5 ? ` 외 ${item.details.length - 5}건` : '')
 +        return `${item.reason} (${details})`
 +      }).join(' / ')
++      const changedOnly = lateCards.every(item => !item.missingProductionIds?.length && item.changedProductionIds?.length)
++      const guidance = changedOnly
++        ? '. 메인에서 [새로고침](대표·사무실)으로 전체 다시 차감한 뒤 마감해주세요.'
++        : '. 메인에서 [다시 반영하기] 후 마감해주세요.'
 +      const otherCount = result.totalBlocked - lateCards.length
 +      throw new HttpsError('failed-precondition',
-+        `${reasons}. 메인에서 [다시 반영하기] 후 마감해주세요.`
++        `${reasons}${guidance}`
 +        + (otherCount > 0 ? ` 그 밖의 미처리 마감 차단 항목 ${otherCount}건도 메인에서 확인해주세요.` : ''))
 +    }
      requirePolicy(result.totalBlocked === 0, `미처리 마감 차단 항목 ${result.totalBlocked}건이 있습니다. 메인에서 확인해주세요.`)
