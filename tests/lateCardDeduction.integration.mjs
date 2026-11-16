@@ -232,19 +232,17 @@ try {
   expectLate(await blocking(), 'pA', '검증 A');
   checks.push('changed consumption blocks');
 
-  // 6. Closed run date rejects before creating any reservation writes.
-  await reset();
-  await load();
-  await patch(`closings/${D}`, { status: 'closed' });
-  await assert.rejects(addB, error => error.code === 'production-order-conflict'
-    && error.message.includes(D) && error.message.includes('마감해제'));
-  assert.equal((await getDocFromServer(doc(db, 'productions/pB'))).exists(), false);
-  assert.equal((await read(`supplementStock/${sku}`)).currentQty, 20);
-  assert.equal((await rows('supplementLogs')).length, 0);
-  await patch(`closings/${D}`, { status: 'released' });
-  await addB();
-  assert.equal((await read(`supplementStock/${sku}`)).currentQty, 19);
-  checks.push('closed run rejects addition, released run permits it');
+  // 6. Closed and released run dates both permit creating a late card.
+  for (const status of ['closed', 'released']) {
+    await reset();
+    await load();
+    await patch(`closings/${D}`, { status });
+    await addB();
+    assert.equal((await read('productions/pB')).recipeId, 'rB');
+    assert.equal((await read(`supplementStock/${sku}`)).currentQty, 19);
+    assert.equal((await rows('supplementLogs')).length, 1);
+  }
+  checks.push('closed and released runs permit addition');
 
   // 7. Cancelled and absent completions keep the existing create behavior.
   for (const mode of ['cancelled', 'absent']) {
