@@ -6,6 +6,7 @@ import {
   judgeAutoRepackLogsAcknowledged, judgeProductionLogsAcknowledged, judgeOfficeLogsAcknowledged,
   judgeEggOutputForProduction, judgeProductReceiptsCompleted, aggregateBlockingItems,
 } from './closingChecksLogic.js'
+import {LATE_CARDS} from './productionCoverage.js'
 import {PUBLIC_HOLIDAY_SOURCE, HOLIDAY_DATA_END_YEAR, getKoreanPublicHolidaysForYears} from './holidayMaster.js'
 
 function requirePolicy(condition: unknown, message: string): asserts condition {
@@ -68,9 +69,20 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
   ] as const
   const snapshots = await Promise.all(wanted.map(([name, field, value]) => tx.get(db.collection(name).where(field, '==', value).limit(maxRows + 1))))
   const [todayProductions, tomorrowProductions, completions, frozenOrders, schedules, eggs, activity] = snapshots.map(snapshot => boundedRows(snapshot, maxRows))
+  const validTomorrowProductions = (tomorrowProductions || []).filter(row => row.status !== 'deleted')
+  const ledgers: Array<Record<string, any> & {id: string}> = []
+  if (validTomorrowProductions.length > 0) {
+    for (const completion of completions || []) {
+      const ledgerId = completion.ledgerId
+      if (completion.runDate !== date || completion.status !== 'completed'
+        || typeof ledgerId !== 'string' || ledgerId.trim().length === 0 || ledgerId.includes('/')) continue
+      const ledger = await tx.get(db.doc('stockLedger/' + ledgerId))
+      if (ledger.exists) ledgers.push({...ledger.data(), id: ledger.id})
+    }
+  }
   try {
     const result = aggregateBlockingItems({
-      item1: judgeTomorrowProductionLoaded((tomorrowProductions || []).filter(row => row.status !== 'deleted'), completions || [], date),
+      item1: judgeTomorrowProductionLoaded(validTomorrowProductions, completions || [], date, ledgers),
       item2: judgeFrozenOrdersConfirmed(frozenOrders || [], date),
       item3: judgeSchedulesProcessed(schedules || [], date),
       item4: judgeAutoRepackLogsAcknowledged(activity || [], date),
@@ -79,6 +91,15 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
       item7: judgeEggOutputForProduction(todayProductions || [], eggs || [], date),
       item8: judgeProductReceiptsCompleted(todayProductions || [], date),
     }, flags)
+    const lateCards = result.items.find(item => item.code === LATE_CARDS)
+    if (lateCards) {
+      const details = lateCards.details.slice(0, 5).join(', ')
+        + (lateCards.details.length > 5 ? ` 외 ${lateCards.details.length - 5}건` : '')
+      const otherCount = result.totalBlocked - 1
+      throw new HttpsError('failed-precondition',
+        `${lateCards.reason} (${details}). 메인에서 [다시 반영하기] 후 마감해주세요.`
+        + (otherCount > 0 ? ` 그 밖의 미처리 마감 차단 항목 ${otherCount}건도 메인에서 확인해주세요.` : ''))
+    }
     requirePolicy(result.totalBlocked === 0, `미처리 마감 차단 항목 ${result.totalBlocked}건이 있습니다. 메인에서 확인해주세요.`)
     // Warnings retain the existing UI confirmation contract; never promote
     // the four advisory warnings to unconditional server blockers.

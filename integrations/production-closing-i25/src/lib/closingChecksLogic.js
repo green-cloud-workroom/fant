@@ -1,3 +1,4 @@
+import { LATE_CARDS, judgeProductionCoverage } from './productionCoverage.js';
 // src/services/closingChecksLogic.js
 //
 // 마감 차단/경고 항목 판정 — 순수 함수 + 집계 함수.
@@ -31,18 +32,37 @@ export const DEFAULT_CLOSING_FLAGS = {
  * @param {string} dateStr - 'YYYY-MM-DD' 마감하려는 날짜
  * @returns {{blocked: boolean, reason: string, count: number}}
  */
-export function judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr) {
+export function judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr, ledgers = []) {
   // 다음 영업일에 production 없으면 처리할 게 없으므로 통과
   if (!nextDayProductions || nextDayProductions.length === 0) {
     return { blocked: false, reason: '', count: 0 };
   }
 
   // 해당 날짜에 productionCompletion이 'completed' 상태로 존재하는지
-  const isCompleted = (completions || []).some(c =>
+  const completed = (completions || []).filter(c =>
     c.runDate === dateStr && c.status === 'completed'
   );
 
-  if (isCompleted) {
+  if (completed.length) {
+    for (const completion of completed) {
+      const ledger = ledgers.find(row => row.id === completion.ledgerId);
+      const { missing, changed } = judgeProductionCoverage(nextDayProductions, ledger);
+      if (!missing.length && !changed.length) continue;
+      const subject = missing.length && changed.length
+        ? `추가된 다음 영업일 생산 ${missing.length}건·수량이 바뀐 다음 영업일 생산 ${changed.length}건이`
+        : missing.length
+          ? `추가된 다음 영업일 생산 ${missing.length}건이`
+          : `수량이 바뀐 다음 영업일 생산 ${changed.length}건이`;
+      const detail = (card, kind) => `${kind}: ${card.recipeName || '생산 품목명 확인 필요'} ${card.productionUnitQty ?? ''}${card.productionUnitName || ''}`;
+      return {
+        blocked: true,
+        code: LATE_CARDS,
+        reason: `내일생산불러오기 이후 ${subject} 원료·봉투 차감에 반영되지 않았습니다`,
+        count: missing.length + changed.length,
+        details: [...missing.map(card => detail(card, '추가')), ...changed.map(card => detail(card, '변경'))],
+        productionIds: [...missing, ...changed].map(card => card.id),
+      };
+    }
     return { blocked: false, reason: '', count: 0 };
   }
 
@@ -426,7 +446,7 @@ export const WARNING_ITEM_META = {
  * @param {Object} item7 - judgeEggOutputForProduction 결과
  * @returns {{
  *   totalBlocked: number,
- *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string }>
+ *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string> }>
  * }}
  */
 export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLAGS) {
@@ -460,7 +480,9 @@ export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLA
         reason: result.reason || '',
         count: result.count || 0,
         details: result.details || [],
-        jumpMenu: BLOCKING_ITEM_META[id].jumpMenu
+        jumpMenu: BLOCKING_ITEM_META[id].jumpMenu,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.productionIds ? { productionIds: result.productionIds } : {})
       });
     }
   }
