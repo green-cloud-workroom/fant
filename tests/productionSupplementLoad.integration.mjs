@@ -47,6 +47,7 @@ try {
   const { loadHolidaysCache, getNextBusinessDayByType, getNextBusinessDay } = await import('../src/utils/date.js');
   const { createServerReadScope } = await import('../src/services/serverReadScope.js');
   const { runProductionSupplement } = await import('../src/services/productionSupplementLoad.js');
+  const { usageEvents } = await import('../src/services/statsLogic.js');
   const sku = makeSupplementId('rB', 1);
   const read = async path => {
     const snapshot = await getDocFromServer(doc(db, path));
@@ -126,14 +127,14 @@ try {
     getDoc: getDocFromServer, getDocs: getDocsFromServer,
     transaction: (database, callback) => runTransaction(database, callback),
   };
-  const addCard = (id = 'pB', recipeId = 'rB', quantity = 1, raw = false) => runProductionOrderTransaction({
+  const addCard = (id = 'pB', recipeId = 'rB', quantity = 1, raw = false, requiredQtyG = quantity * 1000) => runProductionOrderTransaction({
     db, date: T, command, actorUid: 'office',
     prepare: async ({ rows: existing }) => ({ changes: [{
       id, kind: 'create', data: {
         date: T, recipeId, recipeName: recipeId, productionUnitQty: quantity, productionUnitName: 'kg', status: 'active',
         sortOrder: Math.max(-1, ...existing.filter(row => row.status !== 'deleted').map(row => row.sortOrder)) + 1,
         ...(raw ? { rawBoxQty: 1 } : {}),
-        ingredientsSnapshot: ingredient(quantity * 1000), lockedByCompletion: false, staffName,
+        ingredientsSnapshot: ingredient(requiredQtyG), lockedByCompletion: false, staffName,
         mutationToken: newProductionWriteToken(), createdAt: new Date(), updatedAt: new Date(),
       },
     }] }),
@@ -152,8 +153,8 @@ try {
       acknowledged: false, read: false,
     }),
   });
-  const rollback = (ledgerId, confirmChanged = async () => { throw Error('Unexpected stock drift'); }) => atomicProductionRollback({
-    db, date: D, today: X, ledgerId, productionIds: ['pA'], staff: staffName, uid: 'office',
+  const rollback = (ledgerId, confirmChanged = async () => { throw Error('Unexpected stock drift'); }, productionIds = ['pA']) => atomicProductionRollback({
+    db, date: D, today: X, ledgerId, productionIds, staff: staffName, uid: 'office',
     reason: 'I25-R1 취소', assertCurrent: async () => {}, confirmChanged,
   });
   const remaining = async () => (await read('meatStocks/lot')).remaining;
@@ -450,6 +451,135 @@ try {
   assert.equal(bagReverse.reversalOf, bagLogs[0].id);
   assert.equal((await read('productions/pRaw')).lockedByCompletion, false);
   checks.push('raw supplement deducts 20 bags; rollback restores bags with X reversal');
+
+  // R4. An old tab reverses only the parent. Recover only the orphan supplement.
+  await reset();
+  const orphanParent = await load();
+  await addB();
+  const orphan = await supplement();
+  await patch('meatStocks/lot', { remaining: 4000 });
+  await patch(`stockLedger/${orphanParent.ledgerId}`, { status: 'rolledBack' });
+  await patch(`productionCompletion/${D}`, { status: 'cancelled' });
+  await patch('productions/pA', { lockedByCompletion: false });
+  const oldParent = await read(`stockLedger/${orphanParent.ledgerId}`);
+  const oldCompletion = await read(`productionCompletion/${D}`);
+  await patch(`closings/${D}`, { status: 'closed' });
+  await assert.rejects(() => rollback(orphanParent.ledgerId, async () => true, ['pA', 'pB']),
+    error => error.code === 'production/closed-day');
+  assert.equal(await remaining(), 4000);
+  await patch(`closings/${D}`, { status: 'released' });
+  assert.deepEqual(await rollback(orphanParent.ledgerId, async () => true, ['pA', 'pB']),
+    { restored: true, orphanSupplements: 1, movementLogs: 1 });
+  assert.equal(await remaining(), 5000);
+  assert.equal((await read(`stockLedger/${orphan.ledgerId}`)).status, 'rolledBack');
+  assert.equal((await read('productions/pB')).lockedByCompletion, false);
+  assert.deepEqual(await read(`stockLedger/${orphanParent.ledgerId}`), oldParent);
+  assert.deepEqual(await read(`productionCompletion/${D}`), oldCompletion);
+  const orphanReverse = (await rows('meatLogs')).filter(r => r.type === 'productionRollback');
+  assert.equal(orphanReverse.length, 1);
+  assert.equal(orphanReverse[0].date, X);
+  assert.equal(orphanReverse[0].ledgerId, orphan.ledgerId);
+  await assertNoWrites(() => rollback(orphanParent.ledgerId, async () => true, ['pA', 'pB']), { alreadyCancelled: true });
+  assert.ok((await load(['pA', 'pB'], ['rA', 'rB'])).ledgerId);
+  assert.equal(await remaining(), 2000);
+  checks.push('old-tab orphan recovery preserves parent/completion, blocks closed D, repeats safely and reloads');
+
+  // R4. Automatic repack returns use the completion execution namespace.
+  const processed = remaining => patch('meatStocks/lot', {
+    stage: 'processed', unitWeightG: 1000, remaining, closed: false, processedDate: D,
+  });
+  const netUsage = async () => usageEvents({
+    meatLogs: await rows('meatLogs'), stockLedger: await rows('stockLedger'),
+    statsCorrections: [], productions: [],
+  }, { startDate: D, endDate: X, today: X }).events.reduce((sum, e) => sum + e.qty, 0);
+  await reset();
+  await processed(3000);
+  const repackParent = await load();
+  await addCard('pC', 'rC', 0.5);
+  const repackSupplement = await supplement('pC');
+  assert.ok(repackSupplement.ledgerId);
+  assert.equal(repackSupplement.executionId, `productionCompletion:${X}:${repackSupplement.ledgerId}`);
+  assert.equal(await remaining(), 0);
+  const repacks = (await rows('meatStocks')).filter(s => s.stage === 'repacked');
+  assert.equal(repacks.length, 1);
+  assert.equal(repacks[0].remaining, 500);
+  const repackActivities = (await rows('activityLogs')).filter(r => r.action === 'autoRepack' && r.subAction === 'trigger');
+  assert.equal(repackActivities.length, 1);
+  assert.equal(repackActivities[0].date, X);
+  const repackLedger = await read(`stockLedger/${repackSupplement.ledgerId}`);
+  assert.equal(repackLedger.items.length, 2);
+  assert.deepEqual(repackLedger.items.map(i => i.delta), [-1000, 500]);
+  const repackLogs = (await rows('meatLogs')).filter(r => r.ledgerId === repackSupplement.ledgerId);
+  for (const item of repackLedger.items) {
+    const log = repackLogs.find(r => r.id === item.sourceLogId);
+    assert.ok(log);
+    assert.equal(log.delta, item.delta);
+    assert.equal(log.batchId, repackSupplement.executionId);
+    assert.equal(log.executionId, repackSupplement.executionId);
+  }
+  assert.equal(await netUsage(), 2.5);
+  await rollback(repackParent.ledgerId);
+  assert.equal(await netUsage(), 0);
+  assert.equal(await remaining(), 3000);
+  assert.equal((await read(`meatStocks/${repacks[0].id}`)).remaining, 0);
+  checks.push('processed supplement repacks 500g with linked logs; usageEvents nets 2.5kg then zero');
+
+  // R4. A supplement appears after preview while D is closed, with no ID append.
+  await reset();
+  const raceParent = await load();
+  await addB();
+  await patch('meatStocks/lot', { remaining: 3100 });
+  let racedSupplement, afterRace;
+  await assert.rejects(() => rollback(raceParent.ledgerId, async () => {
+    await patch(`closings/${D}`, { status: 'closed' });
+    racedSupplement = await supplement();
+    assert.ok(racedSupplement.ledgerId);
+    assert.equal((await read(`productionCompletion/${D}`)).supplementLedgerIds, undefined);
+    await patch(`closings/${D}`, { status: 'released' });
+    afterRace = await dump();
+    return true;
+  }, ['pA', 'pB']), /취소 근거가 변경/);
+  assert.deepEqual(await dump(), afterRace);
+  assert.equal(await remaining(), 2100);
+  await rollback(raceParent.ledgerId, async () => true, ['pA', 'pB']);
+  assert.equal(await remaining(), 5100);
+  assert.equal((await read(`stockLedger/${racedSupplement.ledgerId}`)).status, 'rolledBack');
+  checks.push('transaction detects unlinked supplement committed after preview; retry restores entire chain');
+
+  // R4. Concurrent supplements discover a newly created repacked lot on shortage.
+  await reset();
+  await processed(4000);
+  await load(); // leaves processed 2000g and no repacked stock
+  assert.equal(await remaining(), 2000);
+  await addCard('pC', 'rC', 0.5);
+  await addCard('pB', 'rB', 1, false, 1500);
+  const concurrentRepack = await Promise.all([supplement('pC'), supplement('pB')]);
+  assert.ok(concurrentRepack.every(r => r.ledgerId));
+  assert.equal(await remaining(), 0);
+  assert.equal((await rows('meatStocks')).filter(s => s.stage === 'repacked').reduce((sum, s) => sum + s.remaining, 0), 0);
+  assert.equal((await rows('meatLogs')).filter(r => concurrentRepack.some(s => s.ledgerId === r.ledgerId))
+    .reduce((sum, r) => sum + r.delta, 0), -2000);
+  checks.push('concurrent 500g and 1500g supplements consume exactly 2000g across processed/repacked lots');
+
+  // R4. Server commit order wins over device timestamps for dependent repacks.
+  await reset();
+  await processed(3000);
+  const clockParent = await load();
+  await addCard('pC', 'rC', 0.5);
+  const firstClock = await supplement('pC');
+  await addCard('pB', 'rB', 1, false, 500);
+  const secondClock = await supplement('pB');
+  const firstLedger = await read(`stockLedger/${firstClock.ledgerId}`);
+  const secondLedger = await read(`stockLedger/${secondClock.ledgerId}`);
+  assert.ok(firstLedger.committedAt.toMillis() < secondLedger.committedAt.toMillis());
+  assert.equal(secondLedger.items[0].docId, firstLedger.items.find(i => i.delta > 0).docId);
+  await patch(`stockLedger/${firstClock.ledgerId}`, { timestamp: new Date('2099-01-01') });
+  await patch(`stockLedger/${secondClock.ledgerId}`, { timestamp: new Date('2000-01-01') });
+  await rollback(clockParent.ledgerId);
+  assert.equal(await remaining(), 3000);
+  assert.equal((await rows('meatStocks')).filter(s => s.stage === 'repacked').reduce((sum, s) => sum + s.remaining, 0), 0);
+  assert.equal(await netUsage(), 0);
+  checks.push('server committedAt restores dependent repacks despite inverted device timestamps');
 
   assert.deepEqual(roleFailures, [], 'Role failures require Rules review; see printed errors');
   console.log(JSON.stringify({ passed: true, checks }, null, 2));

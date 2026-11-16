@@ -39,8 +39,8 @@ test('successful supplement adds status text and preserves refresh and continued
   assert.doesNotMatch(source, /wasAlreadyLoaded/);
 });
 
-test('no-completion and already-covered stay silent; all other outcomes retain saved-card guidance', () => {
-  assert.match(supplement, /result\.alreadyCovered \|\| result\.skipped === 'no-completion'\) \{ \/\*/);
+test('no-completion, no-ledger, rolled-back and already-covered stay silent; all other outcomes retain saved-card guidance', () => {
+  assert.ok(supplement.includes("result.alreadyCovered || ['no-completion', 'no-ledger', 'supplement-rolled-back'].includes(result.skipped)"));
   assert.match(supplement, /result\.skipped === 'shortage'/);
   assert.match(supplement, /재고를 채운 뒤 메인 화면의 \[다시 반영하기\]로 차감해야 마감할 수 있습니다/);
   assert.match(supplement, /result\.skipped === 'run-day-closed'/);

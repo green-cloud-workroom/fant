@@ -466,7 +466,7 @@ export const WARNING_ITEM_META = {
  * @param {Object} item7 - judgeEggOutputForProduction 결과
  * @returns {{
  *   totalBlocked: number,
- *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string> }>
+ *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string>, missingProductionIds?: Array<string>, changedProductionIds?: Array<string>, runDate?: string }>
  * }}
  */
 export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLAGS) {

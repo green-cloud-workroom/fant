@@ -144,7 +144,7 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
     if (previous.exists()) return previous.data().status === 'active'
       ? { alreadyCovered: true } : { skipped: 'supplement-rolled-back' };
     const runClosing = await tx.get(doc(db, 'closings', runDate));
-    const executionId = `productionSupplementLoad:${today}:${ledgerRef.id}`;
+    const executionId = `productionCompletion:${today}:${ledgerRef.id}`;
     const { cache, preload, staged, writer, validate, commit } = productionStaging({
       db, tx, ledgerRef, executionId, productionIds: [productionId],
     });
@@ -168,7 +168,7 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
       actionType: 'productionSupplementLoad', actionId: productionId, runDate: today,
       completionRunDate: runDate, targetProductionDate: completed.targetProductionDate,
       parentLedgerId: completed.ledgerId, productionNeeds: result.productionNeeds,
-      items: result.ledgerItems, status: 'active', timestamp: new Date(),
+      items: result.ledgerItems, status: 'active', timestamp: new Date(), committedAt: serverTimestamp(),
     });
     await writer.updateDoc(productionRef, { lockedByCompletion: true });
     if (!runClosing.exists() || runClosing.data().status !== 'closed') {
@@ -197,12 +197,13 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
   }
   const supplements = [...candidates.values()].filter(s => s.exists() && s.data().status === 'active');
   supplements.sort((a, b) => {
-    const at = a.data().timestamp, bt = b.data().timestamp;
+    const at = a.data().committedAt || a.data().timestamp, bt = b.data().committedAt || b.data().timestamp;
     return at && bt ? at.toMillis() - bt.toMillis() || a.id.localeCompare(b.id) : a.id.localeCompare(b.id);
   });
+  const orphanPreview = completionPreview.data()?.status === 'cancelled' && preview.data().status === 'rolledBack';
   const items = preview.data().items || [], expected = new Map(), final = new Map();
   const movements = [
-    ...items.map(item => ({ item, supplement: null })),
+    ...(orphanPreview ? [] : items.map(item => ({ item, supplement: null }))),
     ...supplements.flatMap(s => (s.data().items || []).map(item => ({ item, supplement: s }))),
   ];
   for (const { item: i } of movements) {
@@ -228,8 +229,19 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
     const completionRef = doc(db, 'productionCompletion', date);
     const [completion, ledger] = await Promise.all([tx.get(completionRef), tx.get(ledgerRef)]);
     if (!completion.exists() || completion.data().ledgerId !== ledgerId) throw Error('생산 완료 상태가 변경됐습니다.');
-    if (completion.data().status === 'cancelled' && ledger.data()?.status === 'rolledBack') return { alreadyCancelled: true };
-    if (completion.data().status !== 'completed' || ledger.data()?.status !== 'active'
+    const orphanSupplements = completion.data().status === 'cancelled' && ledger.data()?.status === 'rolledBack';
+    // Closed-D supplements cannot append their ID to the completion document.
+    // Detect candidates committed after the server query before restoring anything.
+    const parentIds = ledger.data()?.productionIds || productionIds;
+    for (const cardId of productionIds.filter(id => !parentIds.includes(id))) {
+      const id = `supp_${ledgerId}_${cardId}`;
+      if (supplements.some(s => s.id === id)) continue;
+      const current = await tx.get(doc(db, 'stockLedger', id));
+      if (current.exists() && current.data().status === 'active') throw Error('취소 근거가 변경됐습니다.');
+    }
+    if (orphanSupplements && !supplements.length) return { alreadyCancelled: true };
+    if (orphanSupplements !== orphanPreview
+      || (!orphanSupplements && (completion.data().status !== 'completed' || ledger.data()?.status !== 'active'))
       || JSON.stringify(ledger.data().items) !== JSON.stringify(items)) throw Error('취소 근거가 변경됐습니다.');
     if ((completion.data().supplementLedgerIds || []).some(id => !candidates.has(id))) throw Error('취소 근거가 변경됐습니다.');
     for (const supplement of supplements) {
@@ -243,8 +255,8 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
       if (!snap.exists() || snap.data()[i.field] !== expected.get(path)) throw Error('재고가 변경됐습니다. 취소를 다시 확인해주세요.');
       rows.set(path, { ...snap.data() });
     }
-    const parentIds = ledger.data().productionIds || productionIds;
-    const ids = supplements.length ? [...new Set([...parentIds, ...supplements.flatMap(s => s.data().productionIds || [])])] : parentIds;
+    const baseIds = orphanSupplements ? [] : parentIds;
+    const ids = supplements.length ? [...new Set([...baseIds, ...supplements.flatMap(s => s.data().productionIds || [])])] : baseIds;
     const productions = await Promise.all(ids.map(id => tx.get(doc(db, 'productions', id))));
     const operations = [], batchId = completion.data().executionId || `productionCompletion:${date}`;
     for (const { item: i, supplement } of [...movements].reverse()) {
@@ -268,11 +280,11 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
       tx.update(doc(db,path), { [i.field]:r[i.field], ...(i.collection === 'meatStocks' ? {closed:r[i.field]<=0}:{}), updatedAt:serverTimestamp() });
     }
     for (const op of operations) tx.set(op.ref,op.entry);
-    tx.update(ledgerRef,{status:'rolledBack',rolledBackAt:serverTimestamp(),rollbackReason:reason});
+    if (!orphanSupplements) tx.update(ledgerRef,{status:'rolledBack',rolledBackAt:serverTimestamp(),rollbackReason:reason});
     for (const supplement of supplements) tx.update(supplement.ref,{status:'rolledBack',rolledBackAt:serverTimestamp(),rollbackReason:reason});
-    tx.update(completionRef,{status:'cancelled',cancelReason:reason,cancelledAt:serverTimestamp()});
+    if (!orphanSupplements) tx.update(completionRef,{status:'cancelled',cancelReason:reason,cancelledAt:serverTimestamp()});
     for (const p of productions) if(p.exists())tx.update(p.ref,{lockedByCompletion:false,
       mutationToken:newProductionWriteToken()});
-    return { restored:true, movementLogs:operations.length };
+    return { restored:true, ...(orphanSupplements ? { orphanSupplements: supplements.length } : {}), movementLogs:operations.length };
   });
 }

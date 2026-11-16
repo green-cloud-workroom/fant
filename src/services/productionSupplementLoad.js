@@ -17,19 +17,31 @@ export async function runProductionSupplement({ db, productionId, today, staffNa
   const runDate = completed[0].id;
   const meatTypeIds = [...new Set((card.data().ingredientsSnapshot || [])
     .filter(i => i.autoDeductInventory && i.meatTypeId).map(i => i.meatTypeId))];
-  const stockIds = [];
-  for (let index = 0; index < meatTypeIds.length; index += 30) {
-    const stocks = await getDocsFromServer(query(collection(db, 'meatStocks'),
-      where('meatTypeId', 'in', meatTypeIds.slice(index, index + 30))));
-    stockIds.push(...stocks.docs.filter(s => !s.data().closed && s.data().status !== 'deleted').map(s => s.id));
+  const readStockIds = async () => {
+    const stockIds = [];
+    for (let index = 0; index < meatTypeIds.length; index += 30) {
+      const stocks = await getDocsFromServer(query(collection(db, 'meatStocks'),
+        where('meatTypeId', 'in', meatTypeIds.slice(index, index + 30))));
+      stockIds.push(...stocks.docs.filter(s => !s.data().closed && s.data().status !== 'deleted').map(s => s.id));
+    }
+    return stockIds;
+  };
+  let stockIds = await readStockIds();
+  for (let attempt = 0; ; attempt++) {
+    const result = await atomicProductionSupplement({ db, productionId, runDate, today, stockIds, assertCurrent,
+      build: args => stageProductionDeduction({ ...args, db, today, staffName,
+        reason: '추가 생산 보충 차감', note: '추가 생산 보충 자동차감',
+        shortageSuffix: '추가한 생산의 원료·봉투를 차감하지 못했습니다.',
+        recordMeatLog: entry => recordMeatLog({ ...entry, uid }, { writer: args.writer }),
+        recordActivity: entry => recordActivity({ ...entry, uid }, { writer: args.writer }),
+      }),
+    });
+    if (result.skipped !== 'shortage' || attempt >= 2) return { ...result, runDate, targetProductionDate };
+    const latestIds = await readStockIds();
+    const previousIds = new Set(stockIds);
+    if (latestIds.length === previousIds.size && latestIds.every(id => previousIds.has(id))) {
+      return { ...result, runDate, targetProductionDate };
+    }
+    stockIds = latestIds;
   }
-  const result = await atomicProductionSupplement({ db, productionId, runDate, today, stockIds, assertCurrent,
-    build: args => stageProductionDeduction({ ...args, db, today, staffName,
-      reason: '추가 생산 보충 차감', note: '추가 생산 보충 자동차감',
-      shortageSuffix: '추가한 생산의 원료·봉투를 차감하지 못했습니다.',
-      recordMeatLog: entry => recordMeatLog({ ...entry, uid }, { writer: args.writer }),
-      recordActivity: entry => recordActivity({ ...entry, uid }, { writer: args.writer }),
-    }),
-  });
-  return { ...result, runDate, targetProductionDate };
 }

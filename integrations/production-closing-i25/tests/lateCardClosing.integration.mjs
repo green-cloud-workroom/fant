@@ -306,9 +306,13 @@ try {
   await patch(changedPath, { productionNeeds: changedLedger.productionNeeds });
   await rejectedClose('I25ChangedRejected20261023', message => {
     assert.ok(message.includes('수량이 바뀐'));
+    assert.ok(message.includes('[새로고침](대표·사무실)으로 전체 다시 차감'));
+    assert.ok(!message.includes('다시 반영하기'));
   });
   await rejectedClose('I25ChangedOwnDayRejected', message => {
     assert.ok(message.includes('오늘 생산') && message.includes('수량이 바뀐'));
+    assert.ok(message.includes('[새로고침](대표·사무실)으로 전체 다시 차감'));
+    assert.ok(!message.includes('다시 반영하기'));
   }, T);
   checks.push('changed consumption rejected on D and T against ledger evidence');
 

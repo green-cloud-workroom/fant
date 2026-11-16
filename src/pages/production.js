@@ -1010,7 +1010,7 @@ async function showProductionForm(production, draft=null) {
         const result = await runProductionSupplement({ db, productionId: productionRef.id, today: getToday(),
           staffName: staff, uid, assertCurrent, recordMeatLog, recordActivity });
         if (result.executionId && result.ledgerId) supplementApplied = true;
-        else if (result.alreadyCovered || result.skipped === 'no-completion') { /* 평소 저장과 동일 */ }
+        else if (result.alreadyCovered || ['no-completion', 'no-ledger', 'supplement-rolled-back'].includes(result.skipped)) { /* 평소 저장과 동일 */ }
         else if (result.skipped === 'shortage') {
           alert('생산은 저장됐습니다.\n' + result.message + '\n재고를 채운 뒤 메인 화면의 [다시 반영하기]로 차감해야 마감할 수 있습니다.');
         } else if (result.skipped === 'run-day-closed') {

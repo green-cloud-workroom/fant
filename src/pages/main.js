@@ -3134,6 +3134,23 @@ async function executeProductionLoad(today, staffName, targetProductions = nextP
   const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid || sessionStore.epoch !== epoch) throw Error('로그인 상태가 변경됐습니다. 새로고침해주세요.'); };
   let transactionReturned = false;
   try {
+    const cancelled = [completionDoc, overdueCompletionDoc].find(row =>
+      row?.status === 'cancelled' && (row.runDate || row.id) === today && row.ledgerId);
+    if (cancelled) {
+      const restored = await atomicProductionRollback({ db, date: today, ledgerId: cancelled.ledgerId,
+        productionIds: targetProductions.map(p => p.id), staff: staffName, uid,
+        reason: '취소 뒤 남은 보충 차감 복원', today: getToday(), assertCurrent,
+        confirmChanged: item => showConfirmModal({ title:'재고 변동 감지',
+          message: item.label + ' 재고가 변경됐습니다. 이 작업의 차감분만 복원할까요? 모든 항목을 함께 처리합니다.',
+          confirmText:'복원', danger:true }) });
+      if (restored.orphanSupplements) {
+        const ids = new Set(targetProductions.map(p => p.id));
+        await loadAllData();
+        const refreshed = today === getToday() ? nextProductions
+          : (overdueClosingDate === today ? overdueNextProductions : []);
+        targetProductions = refreshed.filter(p => ids.has(p.id));
+      }
+    }
     const outcome = await atomicProductionLoad({ db, date: today, productionIds: targetProductions.map(p => p.id),
       recipeIds: targetProductions.map(p => p.recipeId), stockIds: meatStocks.map(s => s.id), assertCurrent,
       build: async ({ writer, executionId, meatStocks, recipes, targetProductions }) => {

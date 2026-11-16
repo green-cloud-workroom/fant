@@ -127,9 +127,13 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
           + (item.details.length > 5 ? ` 외 ${item.details.length - 5}건` : '')
         return `${item.reason} (${details})`
       }).join(' / ')
+      const changedOnly = lateCards.every(item => !item.missingProductionIds?.length && item.changedProductionIds?.length)
+      const guidance = changedOnly
+        ? '. 메인에서 [새로고침](대표·사무실)으로 전체 다시 차감한 뒤 마감해주세요.'
+        : '. 메인에서 [다시 반영하기] 후 마감해주세요.'
       const otherCount = result.totalBlocked - lateCards.length
       throw new HttpsError('failed-precondition',
-        `${reasons}. 메인에서 [다시 반영하기] 후 마감해주세요.`
+        `${reasons}${guidance}`
         + (otherCount > 0 ? ` 그 밖의 미처리 마감 차단 항목 ${otherCount}건도 메인에서 확인해주세요.` : ''))
     }
     requirePolicy(result.totalBlocked === 0, `미처리 마감 차단 항목 ${result.totalBlocked}건이 있습니다. 메인에서 확인해주세요.`)
