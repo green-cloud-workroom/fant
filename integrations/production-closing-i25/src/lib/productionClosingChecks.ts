@@ -1,0 +1,90 @@
+import {HttpsError} from 'firebase-functions/v2/https'
+import type {Firestore, Transaction, QuerySnapshot} from 'firebase-admin/firestore'
+import {
+  DEFAULT_CLOSING_FLAGS,
+  judgeTomorrowProductionLoaded, judgeFrozenOrdersConfirmed, judgeSchedulesProcessed,
+  judgeAutoRepackLogsAcknowledged, judgeProductionLogsAcknowledged, judgeOfficeLogsAcknowledged,
+  judgeEggOutputForProduction, judgeProductReceiptsCompleted, aggregateBlockingItems,
+} from './closingChecksLogic.js'
+import {PUBLIC_HOLIDAY_SOURCE, HOLIDAY_DATA_END_YEAR, getKoreanPublicHolidaysForYears} from './holidayMaster.js'
+
+function requirePolicy(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new HttpsError('failed-precondition', message)
+}
+function boundedRows(snapshot: QuerySnapshot, maxRows: number): Array<Record<string, any> & {id: string}> {
+  requirePolicy(snapshot.size <= maxRows, '마감 차단 자료 한도를 초과했습니다. 검토가 필요합니다.')
+  return snapshot.docs.map(doc => ({...doc.data(), id: doc.id}))
+}
+function calendarDate(value: unknown): string {
+  requirePolicy(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
+    && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value, '휴일 날짜 자료를 확인해야 합니다.')
+  return value
+}
+
+// Preserve the client's static holiday + Firestore override/deletion semantics.
+// Missing future national holiday data is never replaced with weekday guessing.
+export function nextProductionBusinessDay(date: string, holidays: Array<{id: string; [key: string]: any}>) {
+  const map = new Map<string, boolean>()
+  for (const row of getKoreanPublicHolidaysForYears()) map.set(row.date, row.affectsProduction !== false)
+  for (const row of holidays) {
+    const raw = row.date || row.id
+    const key = calendarDate(typeof raw === 'string' ? raw.slice(0, 10) : raw)
+    requirePolicy(row.affectsProduction === undefined || typeof row.affectsProduction === 'boolean', '휴일 생산 적용 설정은 true/false여야 합니다.')
+    if (row.status === 'deleted') map.delete(key)
+    else map.set(key, row.affectsProduction === undefined || row.affectsProduction === true)
+  }
+  const withinCoverage = (candidate: string) => {
+    const year = Number(candidate.slice(0, 4))
+    requirePolicy(year >= PUBLIC_HOLIDAY_SOURCE.startYear && year <= HOLIDAY_DATA_END_YEAR, '보유한 공휴일 정책 범위 밖입니다. 갱신 검토 후 마감해주세요.')
+  }
+  calendarDate(date); withinCoverage(date)
+  const start = Date.parse(`${date}T00:00:00Z`)
+  for (let day = 1; day <= 3650; day++) {
+    const cursor = new Date(start + day * 86400000), candidate = cursor.toISOString().slice(0, 10)
+    withinCoverage(candidate)
+    if (cursor.getUTCDay() !== 0 && cursor.getUTCDay() !== 6 && map.get(candidate) !== true) return candidate
+  }
+  throw new HttpsError('failed-precondition', '다음 생산 영업일을 확인하지 못했습니다.')
+}
+
+export async function readProductionClosingChecks(tx: Transaction, db: Firestore, date: string, maxRows: number) {
+  const [flagDoc, holidayDocs] = await Promise.all([
+    tx.get(db.doc('settings/closingFlags')),
+    tx.get(db.collection('holidays').limit(maxRows + 1)),
+  ])
+  const flags = {...DEFAULT_CLOSING_FLAGS}, stored = flagDoc.data() || {}
+  for (const key of Object.keys(flags) as Array<keyof typeof flags>) {
+    if (Object.hasOwn(stored, key)) {
+      requirePolicy(typeof stored[key] === 'boolean', '마감 차단 설정은 true/false여야 합니다.')
+      flags[key] = stored[key]
+    }
+  }
+  const nextDay = nextProductionBusinessDay(date, boundedRows(holidayDocs, maxRows))
+  const wanted = [
+    ['productions', 'date', date], ['productions', 'date', nextDay],
+    ['productionCompletion', 'runDate', date], ['frozenPanStock', 'date', date],
+    ['schedules', 'date', date], ['eggLogs', 'date', date], ['activityLogs', 'date', date],
+  ] as const
+  const snapshots = await Promise.all(wanted.map(([name, field, value]) => tx.get(db.collection(name).where(field, '==', value).limit(maxRows + 1))))
+  const [todayProductions, tomorrowProductions, completions, frozenOrders, schedules, eggs, activity] = snapshots.map(snapshot => boundedRows(snapshot, maxRows))
+  try {
+    const result = aggregateBlockingItems({
+      item1: judgeTomorrowProductionLoaded((tomorrowProductions || []).filter(row => row.status !== 'deleted'), completions || [], date),
+      item2: judgeFrozenOrdersConfirmed(frozenOrders || [], date),
+      item3: judgeSchedulesProcessed(schedules || [], date),
+      item4: judgeAutoRepackLogsAcknowledged(activity || [], date),
+      item5: judgeProductionLogsAcknowledged(activity || [], date),
+      item6: judgeOfficeLogsAcknowledged(activity || [], date),
+      item7: judgeEggOutputForProduction(todayProductions || [], eggs || [], date),
+      item8: judgeProductReceiptsCompleted(todayProductions || [], date),
+    }, flags)
+    requirePolicy(result.totalBlocked === 0, `미처리 마감 차단 항목 ${result.totalBlocked}건이 있습니다. 메인에서 확인해주세요.`)
+    // Warnings retain the existing UI confirmation contract; never promote
+    // the four advisory warnings to unconditional server blockers.
+    return {date, nextProductionDate: nextDay, flags, totalBlocked: result.totalBlocked}
+  } catch (error) {
+    if (error instanceof HttpsError) throw error
+    throw new HttpsError('failed-precondition', '마감 차단 원본 자료의 형식을 확인해야 합니다.')
+  }
+}
