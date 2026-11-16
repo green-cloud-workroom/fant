@@ -2,7 +2,7 @@ import {HttpsError} from 'firebase-functions/v2/https'
 import type {Firestore, Transaction, QuerySnapshot} from 'firebase-admin/firestore'
 import {
   DEFAULT_CLOSING_FLAGS,
-  judgeTomorrowProductionLoaded, judgeFrozenOrdersConfirmed, judgeSchedulesProcessed,
+  judgeTomorrowProductionLoaded, judgeOwnProductionCovered, judgeFrozenOrdersConfirmed, judgeSchedulesProcessed,
   judgeAutoRepackLogsAcknowledged, judgeProductionLogsAcknowledged, judgeOfficeLogsAcknowledged,
   judgeEggOutputForProduction, judgeProductReceiptsCompleted, aggregateBlockingItems,
 } from './closingChecksLogic.js'
@@ -69,20 +69,49 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
   ] as const
   const snapshots = await Promise.all(wanted.map(([name, field, value]) => tx.get(db.collection(name).where(field, '==', value).limit(maxRows + 1))))
   const [todayProductions, tomorrowProductions, completions, frozenOrders, schedules, eggs, activity] = snapshots.map(snapshot => boundedRows(snapshot, maxRows))
+  type Row = Record<string, any> & {id: string}
   const validTomorrowProductions = (tomorrowProductions || []).filter(row => row.status !== 'deleted')
-  const ledgers: Array<Record<string, any> & {id: string}> = []
-  if (validTomorrowProductions.length > 0) {
-    for (const completion of completions || []) {
-      const ledgerId = completion.ledgerId
-      if (completion.runDate !== date || completion.status !== 'completed'
-        || typeof ledgerId !== 'string' || ledgerId.trim().length === 0 || ledgerId.includes('/')) continue
-      const ledger = await tx.get(db.doc('stockLedger/' + ledgerId))
-      if (ledger.exists) ledgers.push({...ledger.data(), id: ledger.id})
+  const validTodayProductions = (todayProductions || []).filter(row => row.status !== 'deleted')
+  const targetCompletions = validTodayProductions.length
+    ? boundedRows(await tx.get(db.collection('productionCompletion')
+      .where('targetProductionDate', '==', date).limit(maxRows + 1)), maxRows)
+      .filter(row => row.status === 'completed')
+    : []
+  // Shared transaction-local caches: an overlapping completion/parent is read once.
+  const parentCache = new Map<string, Row | null>()
+  const supplementCache = new Map<string, Row[]>()
+  async function readCoverageLedgers(cards: Row[], completed: Row[]): Promise<Row[]> {
+    if (!cards.length) return []
+    const result = new Map<string, Row>()
+    for (const completion of completed) {
+      const id = completion.ledgerId
+      if (completion.status !== 'completed' || typeof id !== 'string'
+        || !id.trim().length || id.includes('/')) continue
+      if (!parentCache.has(id)) {
+        const snapshot = await tx.get(db.doc('stockLedger/' + id))
+        parentCache.set(id, snapshot.exists ? {...snapshot.data(), id: snapshot.id} : null)
+      }
+      const parent = parentCache.get(id)
+      if (!parent) continue
+      result.set(parent.id, parent)
+      if (!Array.isArray(parent.productionIds) || cards.every(card => parent.productionIds.includes(card.id))) continue
+      if (!supplementCache.has(id)) {
+        const snapshot = await tx.get(db.collection('stockLedger').where('parentLedgerId', '==', id).limit(maxRows + 1))
+        const supplements = boundedRows(snapshot, maxRows)
+        supplementCache.set(id, supplements)
+        for (const row of supplements) if (!parentCache.has(row.id)) parentCache.set(row.id, row)
+      }
+      for (const row of supplementCache.get(id) || []) result.set(row.id, row)
     }
+    return [...result.values()]
   }
+  const ledgers = await readCoverageLedgers(validTomorrowProductions,
+    (completions || []).filter(row => row.runDate === date))
+  const ownLedgers = await readCoverageLedgers(validTodayProductions, targetCompletions)
   try {
     const result = aggregateBlockingItems({
       item1: judgeTomorrowProductionLoaded(validTomorrowProductions, completions || [], date, ledgers),
+      item9: judgeOwnProductionCovered(todayProductions || [], targetCompletions, date, ownLedgers),
       item2: judgeFrozenOrdersConfirmed(frozenOrders || [], date),
       item3: judgeSchedulesProcessed(schedules || [], date),
       item4: judgeAutoRepackLogsAcknowledged(activity || [], date),
@@ -91,13 +120,16 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
       item7: judgeEggOutputForProduction(todayProductions || [], eggs || [], date),
       item8: judgeProductReceiptsCompleted(todayProductions || [], date),
     }, flags)
-    const lateCards = result.items.find(item => item.code === LATE_CARDS)
-    if (lateCards) {
-      const details = lateCards.details.slice(0, 5).join(', ')
-        + (lateCards.details.length > 5 ? ` 외 ${lateCards.details.length - 5}건` : '')
-      const otherCount = result.totalBlocked - 1
+    const lateCards = result.items.filter(item => item.code === LATE_CARDS)
+    if (lateCards.length) {
+      const reasons = lateCards.map(item => {
+        const details = item.details.slice(0, 5).join(', ')
+          + (item.details.length > 5 ? ` 외 ${item.details.length - 5}건` : '')
+        return `${item.reason} (${details})`
+      }).join(' / ')
+      const otherCount = result.totalBlocked - lateCards.length
       throw new HttpsError('failed-precondition',
-        `${lateCards.reason} (${details}). 메인에서 [다시 반영하기] 후 마감해주세요.`
+        `${reasons}. 메인에서 [다시 반영하기] 후 마감해주세요.`
         + (otherCount > 0 ? ` 그 밖의 미처리 마감 차단 항목 ${otherCount}건도 메인에서 확인해주세요.` : ''))
     }
     requirePolicy(result.totalBlocked === 0, `미처리 마감 차단 항목 ${result.totalBlocked}건이 있습니다. 메인에서 확인해주세요.`)

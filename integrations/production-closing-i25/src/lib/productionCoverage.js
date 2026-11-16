@@ -17,19 +17,27 @@ export function productionCardNeeds(card, { countBags = false } = {}) {
   };
 }
 
-export function judgeProductionCoverage(validCards, ledger) {
+export function judgeProductionCoverage(validCards, ledger, supplementLedgers = []) {
   if (!ledger || !Array.isArray(ledger.productionIds)) {
     return { comparable: false, missing: [], changed: [] };
   }
-  const ids = new Set(ledger.productionIds);
+  const supplements = ledger.id && Array.isArray(supplementLedgers)
+    ? supplementLedgers.filter(row => row && typeof row === 'object' && !Array.isArray(row)
+      && row.parentLedgerId === ledger.id && row.status === 'active' && Array.isArray(row.productionIds))
+    : [];
+  const ids = new Set([...ledger.productionIds, ...supplements.flatMap(row => row.productionIds)]);
+  const needs = [
+    ...(Array.isArray(ledger.productionNeeds) ? ledger.productionNeeds : []),
+    ...supplements.flatMap(row => Array.isArray(row.productionNeeds) ? row.productionNeeds : []),
+  ];
   const cards = (Array.isArray(validCards) ? validCards : [])
     .filter(card => card && typeof card === 'object' && card.status !== 'deleted');
   const missing = cards.filter(card => !ids.has(card.id));
   const changed = [];
-  if (Array.isArray(ledger.productionNeeds)) {
+  if (Array.isArray(ledger.productionNeeds) || supplements.some(row => Array.isArray(row.productionNeeds))) {
     for (const card of cards) {
       if (!ids.has(card.id)) continue;
-      const evidence = ledger.productionNeeds.find(need => need && typeof need === 'object'
+      const evidence = needs.find(need => need && typeof need === 'object'
         && !Array.isArray(need) && typeof need.productionId === 'string' && need.productionId === card.id);
       if (!evidence) continue;
       if (!Array.isArray(evidence.meat)
