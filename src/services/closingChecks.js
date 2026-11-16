@@ -8,6 +8,7 @@
 import { createReadScope } from './readScope.js';
 import { createServerReadScope } from './serverReadScope.js';
 import { db } from '../firebase.js';
+import { LATE_CARDS } from '../domain/productionCoverage.js';
 import { collection, doc, query, where, documentId, orderBy, limit, startAfter } from 'firebase/firestore';
 import { getNextBusinessDayByType, ensureHolidaysCache } from '../utils/date.js';
 import { getEarliestUnclosedWorkday, isDateClosed } from '../closing.js';
@@ -32,7 +33,7 @@ async function readDateRows(name, date, scope, field = 'date') {
   const cached = scope.closingRows?.[name];
   if (cached?.has(date)) return cached.get(date);
   const snap = await scope.getDocs(query(collection(db, name), where(field, '==', date)));
-  return snap.docs.map(item => item.data());
+  return snap.docs.map(item => ({ ...item.data(), id: item.id }));
 }
 
 async function preloadClosingRows(dates, scope) {
@@ -50,7 +51,7 @@ async function preloadClosingRows(dates, scope) {
     const snap = await scope.getDocs(query(collection(db, name), where(field, 'in', wanted[name])));
     const byDate = new Map(wanted[name].map(date => [date, []]));
     for (const item of snap.docs) {
-      const row = item.data();
+      const row = { ...item.data(), id: item.id };
       byDate.get(row[field])?.push(row);
     }
     return byDate;
@@ -67,7 +68,12 @@ export async function checkTomorrowProductionLoaded(dateStr, scope = createReadS
     readDateRows('productionCompletion', dateStr, scope, 'runDate'),
   ]);
 
-  return judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr);
+  const completed = completions.filter(row => row.runDate === dateStr && row.status === 'completed' && row.ledgerId);
+  const ledgers = nextDayProductions.length ? await Promise.all(completed.map(async row => {
+    const snapshot = await scope.getDoc(doc(db, 'stockLedger', row.ledgerId));
+    return snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } : null;
+  })) : [];
+  return judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr, ledgers.filter(Boolean));
 }
 
 /**
@@ -320,7 +326,8 @@ async function findActionableWithScope(today, productions, scope) {
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason;
     const candidate = result.value;
-    if (!candidate.closed || candidate.blockingData.totalBlocked > 0) return candidate;
+    // 과거 마감분의 late-cards 소급 처리는 운영 결정 대기.
+    if (!candidate.closed || candidate.blockingData.items.some(item => item.code !== LATE_CARDS)) return candidate;
   }
 
   return null;

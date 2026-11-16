@@ -1,10 +1,12 @@
 import { doc, collection } from 'firebase/firestore';
+import { productionCardNeeds } from '../domain/productionCoverage.js';
 
 // FIFO calculation shared by the page and real SDK regression tests. All IO is staged.
 export async function buildProductionLoad({ db, today, nextBizDay, staffName, writer, executionId, meatStocks, recipes, targetProductions, recordMeatLog, recordActivity, notify }) {
   const { getDoc, updateDoc, addDoc, setDoc } = writer;
     const meatNeeds = {};
     const bagNeeds = {};
+    const countedBagProductionIds = new Set();
 
     for (const p of targetProductions) {
       const recipe = recipes.find(r => r.id === p.recipeId);
@@ -18,6 +20,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
         const boxQty = p.rawBoxQty || 0;
         const bagSnap = await getDoc(doc(db, 'bagTypes', recipe.bagTypeId));
         if (bagSnap.exists()) {
+          countedBagProductionIds.add(p.id);
           bagNeeds[recipe.bagTypeId] = (bagNeeds[recipe.bagTypeId] || 0) + (boxQty * 20); // 1제품박스=20팩=봉투20장
         }
       }
@@ -327,6 +330,9 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
       runDate: today,
       status: 'active',
       items: ledgerItems,
+      productionNeeds: targetProductions.map(p => recipes.some(recipe => recipe.id === p.recipeId)
+        ? productionCardNeeds(p, { countBags: countedBagProductionIds.has(p.id) })
+        : { productionId: p.id, meat: [], bagQty: null }),
     });
 
     // productionCompletion 저장

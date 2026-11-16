@@ -122,6 +122,18 @@ export async function runProductionOrderTransaction({ db, date, command, prepare
     const suppliedWrites = plan?.businessWrites || [];
     if(suppliedWrites.some(write=>write.ref?.path?.split('/')[0]!=='activityLogs'))throw conflict('생산 영양제 재고·로그는 예약 거래에서만 계산할 수 있습니다.');
     if (changes.length === 0) throw conflict('생산 순서 변경 내용이 없습니다.');
+    if (changes.some(change => change.kind === 'create') && completed) {
+      for (const completion of completions) {
+        if (!completion.exists() || completion.data().status !== 'completed'
+            || !(completion.data().targetProductionDate === date || (completion.id === date && !completion.data().targetProductionDate))) continue;
+        const runClosing = completion.id === date ? closing
+          : await transaction.get(doc(db, 'closings', completion.id));
+        if (runClosing.exists() && runClosing.data().status === 'closed') {
+          const D = completion.id;
+          throw conflict(`${D} 마감이 끝나 ${date} 생산을 추가해도 원료·봉투가 차감되지 않습니다. ${D} 마감해제 → 생산 추가 → 메인에서 새로고침(재차감) → 다시 마감 순서로 진행해주세요.`);
+        }
+      }
+    }
     for(const change of changes){
       const previous=rows.find(row=>row.id===change.id);
       if(change.kind==='update' && (previous?.lockedByCompletion===true || completed)) {
