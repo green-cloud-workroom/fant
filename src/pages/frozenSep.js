@@ -666,7 +666,6 @@ function showIncomingModal(stocks, draft=null) {
 
   document.getElementById('btnSaveIncoming').addEventListener('click', async () => {
  return runSepEntry(async command=>{
-  const {addDoc,recordActivity}=commandWrites(command);
 
     const name = document.getElementById('m_name').value.trim();
     const qty = parseQtyInput();
@@ -686,6 +685,10 @@ function showIncomingModal(stocks, draft=null) {
     const stockType = sepNeeded ? 'notSeparated' : 'noSplit';
     const stockTypeLabel = sepNeeded ? '분리X' : '소분X';
 
+    await atomicStockOperation({db,command,operationId:stockOperationId(db,document.getElementById('btnSaveIncoming')),
+      actionType:'frozenSepIncoming',date,request:{productName:name,qty,staff,stockType,note},
+      build:async ({writer})=>{
+      const {addDoc,recordActivity}=writer;
     const sepRef = await addDoc(collection(db, 'frozenSeparation'), {
       date, productName: name,
       stockType,
@@ -718,6 +721,7 @@ function showIncomingModal(stocks, draft=null) {
         note: note || null,
       },
     });
+    }});
 
     if(!command.isCurrent())return;
     const next = readEntryContext();

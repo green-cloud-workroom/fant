@@ -51,7 +51,7 @@ for(const [method,button,type,productField]of [['showIncomingModal','btnSaveInco
  }finally{await e.cleanup();}
 });
 test('failed continuation never reopens or resubmits',async()=>{
- const e=await sep();try{e.page.showIncomingModal(e.state.rows.frozenSeparation);e.fill('#m_name',title);e.fill('#m_qty',.2);e.fill('#m_staff',staff);e.document.querySelector('#m_continue').checked=true;e.state.failNextCommit='after';await e.fire('#btnSaveIncoming');assert.equal(e.document.querySelector('#m_name').value,title);const count=e.state.writes.length;await e.fire('#btnSaveIncoming');assert.equal(e.state.writes.length,count);assert.equal(e.state.rows.frozenSeparationLogs.length,1);}finally{await e.cleanup();}
+ const e=await sep();try{e.page.showIncomingModal(e.state.rows.frozenSeparation);e.fill('#m_name',title);e.fill('#m_qty',.2);e.fill('#m_staff',staff);e.document.querySelector('#m_continue').checked=true;e.state.failNextCommit='after';await e.fire('#btnSaveIncoming');assert.equal(e.document.querySelector('#m_name').value,title);const count=e.state.writes.length;await e.fire('#btnSaveIncoming');assert.equal(e.state.writes.length,count);assert.equal(e.state.rows.frozenSeparationLogs.length,2);}finally{await e.cleanup();}
 });
 async function pan(seed=()=>{},role='office'){
  const e=await pageEnvironment('frozenPan',{role,instantRoutes:process.env.FROZEN_WORKFLOW_INSTANT==='1'?['frozenPan']:[],instrument:'\nexport {showWorkRowModal,handleWorkRowSave,showFrozenPanAdjustModal,showBreadPanAdjustModal,cancelOrder,showStaffPickerModal};'});seed(e);await e.page.renderFrozenPan();return e;
