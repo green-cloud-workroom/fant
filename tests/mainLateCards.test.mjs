@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { environment } from './helpers/modules.mjs';
 
 const TODAY = '2026-09-14';
@@ -32,6 +33,7 @@ async function setup(role = 'office') {
     `,
   } });
   const control = {
+    events: [],
     loads: 0, renders: 0, rollbacks: [], deductions: [], activities: [], blockers: [],
     confirms: [], prompts: [], modals: [], afterRollbackLoad: null, callback: null,
   };
@@ -49,7 +51,7 @@ async function setup(role = 'office') {
   e.synthetic(resolve('src/services/atomicProductionCommand.js'), {
     PRODUCTION_CLOSED_DAY: 'production/closed-day',
     atomicProductionLoad: async args => { control.deductions.push(args); return {}; },
-    atomicProductionRollback: async args => { control.rollbacks.push(args); return { restored: true }; },
+    atomicProductionRollback: async args => { control.events.push('rollback'); control.rollbacks.push(args); return { restored: true }; },
   });
   e.synthetic(resolve('src/services/activityLogs.js'), {
     acknowledgeLog: async () => {}, recordActivity: async entry => { control.activities.push(entry); },
@@ -64,14 +66,15 @@ async function setup(role = 'office') {
   const page = await e.load('src/pages/main.js');
   page.configureLateCards({
     load: async () => {
+      control.events.push('load');
       control.loads++;
       await e.api.getDoc(e.api.doc({}, 'productionCompletion', TODAY));
       if (control.rollbacks.length) control.afterRollbackLoad?.();
       return true;
     },
-    render: () => { control.renders++; },
-    show: html => { control.modals.push(html); },
-    blockers: async (date, cards) => { control.blockers.push({ date, cards }); return []; },
+    render: () => { control.events.push('render'); control.renders++; },
+    show: html => { control.events.push('modal'); control.modals.push(html); },
+    blockers: async (date, cards) => { control.events.push('blockers'); control.blockers.push({ date, cards }); return []; },
     productions: [{ id: 'todayCard', recipeId: 'todayRecipe' }],
     completion: { status: 'completed', ledgerId: 'todayLedger', staffName: '오늘 담당자' },
     overdueDate: PAST,
@@ -140,6 +143,35 @@ test('retroactive refresh uses only past completion and both past cards', async 
   assert.deepEqual(plain(e.control.deductions[0].productionIds), ['pA', 'pB']);
   assert.equal(e.control.activities[0].date, PAST);
   assert.equal(e.control.activities[0].details.runDate, TODAY);
+});
+
+test('retroactive rollback renders once before blockers and the re-deduction modal', async () => {
+  const e = await setup();
+  await e.page.handleRefreshCompletion(PAST);
+  assert.deepEqual(e.control.events.slice(e.control.events.indexOf('rollback')),
+    ['rollback', 'load', 'render', 'blockers', 'modal']);
+  assert.equal(e.control.renders, 1);
+  assert.equal(e.control.deductions.length, 0); // Cancel/close leaves the restored view.
+  assert.ok(e.control.modals[0].includes('취소하면 차감이 복원된 상태로 남습니다. 이후 [내일생산불러오기 (2026-09-11 소급)]로 다시 차감해야 마감할 수 있습니다.'));
+  assert.match(e.control.modals[0], /취소 \(마감 안 된 상태로 유지\)/);
+});
+
+test('today modal explains cancellation while preserving its existing render count', async () => {
+  const e = await setup();
+  await e.page.handleRefreshCompletion();
+  assert.equal(e.control.renders, 0);
+  assert.ok(e.control.modals[0].includes('취소하면 차감이 복원된 상태로 남습니다. 이후 [내일생산불러오기]로 다시 차감해야 마감할 수 있습니다.'));
+});
+
+test('both main layout and refreshed log panels bind refresh dates before ordinary jumps (source check)', async () => {
+  const source = await readFile(resolve('src/pages/main.js'), 'utf8');
+  for (const selector of ["'.alert-card-jump'", "'.main-panel-3 .alert-card-jump'"]) {
+    const start = source.indexOf(`document.querySelectorAll(${selector})`);
+    assert.ok(start >= 0, selector);
+    const binding = source.slice(start, source.indexOf('const menuId = btn.dataset.jump;', start));
+    assert.match(binding, /if \(btn\.dataset\.refreshDate\) \{ handleRefreshCompletion\(btn\.dataset\.refreshDate\); return; \}/);
+    assert.ok(binding.indexOf('dataset.refreshDate') < binding.indexOf('dataset.blocker'));
+  }
 });
 
 test('a different overdue date stops before rollback or dialogs', async () => {

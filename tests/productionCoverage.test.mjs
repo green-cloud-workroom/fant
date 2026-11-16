@@ -21,6 +21,54 @@ const passed = { blocked: false, reason: '', count: 0 };
 const judge = (cards, evidence = ledger, completions = [completion]) =>
   judgeTomorrowProductionLoaded(cards, completions, D, evidence ? [evidence] : []);
 
+test('unpairable evidence is ignored without throwing and missing cards still block', () => {
+  for (const need of [null, undefined, 42, 'pA', {}, { productionId: 1 }]) {
+    const evidence = { ...ledger, productionNeeds: [need] };
+    assert.deepEqual(judge([a], evidence), passed);
+    assert.deepEqual(judge([a, b], evidence).productionIds, ['pB']);
+  }
+});
+
+test('paired malformed evidence is changed without throwing', () => {
+  const need = productionCardNeeds(a);
+  for (const malformed of [
+    { productionId: 'pA' }, { ...need, meat: null }, { ...need, meat: {} },
+    { ...need, meat: [null] }, { ...need, meat: [{}] },
+    { ...need, meat: [{ meatTypeId: 1, requiredQtyG: 2000 }] },
+    { ...need, meat: [{ meatTypeId: 'm', requiredQtyG: '2000' }] },
+    { ...need, meat: [{ meatTypeId: 'm', requiredQtyG: NaN }] },
+    { ...need, meat: [{ meatTypeId: 'm', requiredQtyG: Infinity }] },
+    { ...need, bagQty: '20' }, { ...need, bagQty: undefined }, { ...need, bagQty: NaN },
+  ]) {
+    const evidence = { ...ledger, productionNeeds: [malformed] };
+    assert.deepEqual(judgeProductionCoverage([a], evidence), { comparable: true, missing: [], changed: [a] });
+    assert.deepEqual(judge([a], evidence).productionIds, ['pA']);
+  }
+});
+
+test('missing or non-finite current quantities are changed, including before another matching ingredient', () => {
+  for (const quantity of [{}, { requiredQtyG: NaN }, { requiredQtyG: Infinity }, { requiredQtyG: '2000' }]) {
+    const ingredients = [{ autoDeductInventory: true, meatTypeId: 'm', ...quantity }];
+    for (const snapshot of [ingredients, [...ingredients, ...a.ingredientsSnapshot]]) {
+      assert.deepEqual(judge([{ ...a, ingredientsSnapshot: snapshot }]).productionIds, ['pA']);
+    }
+  }
+  const evidence = { ...ledger, productionNeeds: [productionCardNeeds({ ...a, rawBoxQty: 1 }, { countBags: true })] };
+  assert.deepEqual(judge([{ ...a, rawBoxQty: Infinity }], evidence).productionIds, ['pA']);
+});
+
+test('non-array snapshots and malformed outer inputs do not throw', () => {
+  for (const snapshot of [null, {}, 'invalid', 42]) {
+    assert.deepEqual(productionCardNeeds({ id: 'pA', ingredientsSnapshot: snapshot }), {
+      productionId: 'pA', meat: [], bagQty: null,
+    });
+  }
+  for (const cards of [null, {}, 'invalid', [null, undefined, 42]]) {
+    assert.deepEqual(judgeProductionCoverage(cards, ledger), { comparable: true, missing: [], changed: [] });
+  }
+  assert.deepEqual(judgeProductionCoverage([a], { ...ledger, productionIds: [null, {}, 'pA'] }).changed, []);
+});
+
 test('2kg load then 1kg addition carries blocking metadata and details', () => {
   const result = judge([a, b]);
   assert.equal(result.blocked, true);

@@ -1577,6 +1577,7 @@ function refreshLogPanels() {
   // 차단 영역 점프 버튼 + 로그 액션 다시 바인딩
   document.querySelectorAll('.main-panel-3 .alert-card-jump').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (btn.dataset.refreshDate) { handleRefreshCompletion(btn.dataset.refreshDate); return; }
       if([4,5,6].includes(Number(btn.dataset.blocker))) {
         showClosingLogsModal(btn.dataset.date,Number(btn.dataset.blocker));return;
       }
@@ -3241,6 +3242,9 @@ async function handleRefreshCompletion(runDate) {
     target = selectTarget();
     if (!target) { notifyTargetChanged(); return; }
 
+    // 오늘 경로의 기존 렌더 횟수는 보존하고, 소급 경로는 취소해도 복원 상태를 표시한다.
+    if (isRetro) renderMainLayout();
+
     // === 2단계: 차단 5조건 재검사 (롤백된 재고 상태 기준) ===
     const blockers = await gatherTomorrowLoadBlockers(date, target.productions);
     if (blockers.length > 0) {
@@ -3258,6 +3262,7 @@ async function handleRefreshCompletion(runDate) {
       <h3 class="modal-title">새로고침 — 담당자 선택</h3>
       <p style="font-size:12px;color:#888;margin-bottom:16px;">
         차감 복원 완료. 다음 영업일(${getNextBusinessDay(date)}) 생산 기준으로 재차감합니다.
+        <br>취소하면 차감이 복원된 상태로 남습니다. 이후 [내일생산불러오기${isRetro ? ` (${date} 소급)` : ''}]로 다시 차감해야 마감할 수 있습니다.
       </p>
       <div class="form-group">
         <label>담당자 *</label>
