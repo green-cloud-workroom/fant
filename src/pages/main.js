@@ -2886,6 +2886,13 @@ async function notifyProductionClosedDayError(error, date, action, notify = noti
   return true;
 }
 
+async function restoreLeftoverSupplements(runDate, completion, targetProductions) {
+  if (completion?.status !== 'cancelled' || !completion.ledgerId) return false;
+  const result = await rollbackCompletionAtomically(runDate, '취소 뒤 남은 보충 차감 복원',
+    completion.staffName || 'unknown', { completion, productions: targetProductions });
+  return result.restored === true;
+}
+
 async function handleTomorrowLoad(runDate) {
   let confirmCurrent;
   try { confirmCurrent = await prepareMainCommand(); } catch (error) { alert(staffError(error)); return; }
@@ -2893,8 +2900,25 @@ async function handleTomorrowLoad(runDate) {
   const baseDate = runDate || today;
   if (await blockProductionClosedDay(baseDate, '내일생산불러오기')) return;
   const isRetroactive = baseDate !== today;
-  const targetProductions = isRetroactive ? overdueNextProductions : nextProductions;
-  const activeCompletionDoc = isRetroactive ? overdueCompletionDoc : completionDoc;
+  let targetProductions = isRetroactive ? overdueNextProductions : nextProductions;
+  let activeCompletionDoc = isRetroactive ? overdueCompletionDoc : completionDoc;
+  try {
+    if (await restoreLeftoverSupplements(baseDate, activeCompletionDoc, targetProductions)) {
+      await loadAllData();
+      renderMainLayout();
+      // Restoration changes the command fingerprint; capture its new basis before the staff dialog.
+      confirmCurrent = await prepareMainCommand();
+      if (isRetroactive && overdueClosingDate !== baseDate) {
+        alert('남은 차감은 복원됐습니다. 화면 기준 날짜가 바뀌어 불러오기를 이어가지 못했습니다. 메인에서 다시 진행해주세요.');
+        return;
+      }
+      targetProductions = isRetroactive ? overdueNextProductions : nextProductions;
+      activeCompletionDoc = isRetroactive ? overdueCompletionDoc : completionDoc;
+    }
+  } catch (error) {
+    if (!await notifyProductionClosedDayError(error, baseDate, '내일생산불러오기')) alert(staffError(error));
+    return;
+  }
 
   if (targetProductions.length === 0) {
     alert('다음 영업일에 등록된 생산이 없습니다.');
@@ -3134,23 +3158,6 @@ async function executeProductionLoad(today, staffName, targetProductions = nextP
   const assertCurrent = async () => { if (!uid || currentUser?.uid !== uid || sessionStore.epoch !== epoch) throw Error('로그인 상태가 변경됐습니다. 새로고침해주세요.'); };
   let transactionReturned = false;
   try {
-    const cancelled = [completionDoc, overdueCompletionDoc].find(row =>
-      row?.status === 'cancelled' && (row.runDate || row.id) === today && row.ledgerId);
-    if (cancelled) {
-      const restored = await atomicProductionRollback({ db, date: today, ledgerId: cancelled.ledgerId,
-        productionIds: targetProductions.map(p => p.id), staff: staffName, uid,
-        reason: '취소 뒤 남은 보충 차감 복원', today: getToday(), assertCurrent,
-        confirmChanged: item => showConfirmModal({ title:'재고 변동 감지',
-          message: item.label + ' 재고가 변경됐습니다. 이 작업의 차감분만 복원할까요? 모든 항목을 함께 처리합니다.',
-          confirmText:'복원', danger:true }) });
-      if (restored.orphanSupplements) {
-        const ids = new Set(targetProductions.map(p => p.id));
-        await loadAllData();
-        const refreshed = today === getToday() ? nextProductions
-          : (overdueClosingDate === today ? overdueNextProductions : []);
-        targetProductions = refreshed.filter(p => ids.has(p.id));
-      }
-    }
     const outcome = await atomicProductionLoad({ db, date: today, productionIds: targetProductions.map(p => p.id),
       recipeIds: targetProductions.map(p => p.recipeId), stockIds: meatStocks.map(s => s.id), assertCurrent,
       build: async ({ writer, executionId, meatStocks, recipes, targetProductions }) => {

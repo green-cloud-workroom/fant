@@ -581,6 +581,58 @@ try {
   assert.equal(await netUsage(), 0);
   checks.push('server committedAt restores dependent repacks despite inverted device timestamps');
 
+  // R5-A. The caller does not know B, created after the rollback preview.
+  await reset();
+  const hiddenParent = await load();
+  await patch(`closings/${D}`, { status: 'released', commandRevision: 4 });
+  await patch('meatStocks/lot', { remaining: 3100 });
+  let hiddenSupplement, hiddenBasis;
+  await assert.rejects(() => rollback(hiddenParent.ledgerId, async () => {
+    await patch(`closings/${D}`, { status: 'closed', commandRevision: 5 });
+    await addB();
+    hiddenSupplement = await supplement();
+    assert.ok(hiddenSupplement.ledgerId);
+    assert.equal((await read(`productionCompletion/${D}`)).supplementLedgerIds, undefined);
+    await patch(`closings/${D}`, { status: 'released', commandRevision: 6 });
+    hiddenBasis = await dump();
+    return true;
+  }, ['pA']), /\uCDE8\uC18C \uADFC\uAC70\uAC00 \uBCC0\uACBD/);
+  assert.deepEqual(await dump(), hiddenBasis);
+  assert.equal((await read(`stockLedger/${hiddenParent.ledgerId}`)).status, 'active');
+  assert.equal((await read(`stockLedger/${hiddenSupplement.ledgerId}`)).status, 'active');
+  assert.equal(await remaining(), 2100);
+  await rollback(hiddenParent.ledgerId, async () => true, ['pA']);
+  assert.equal(await remaining(), 5100);
+  for (const id of [hiddenParent.ledgerId, hiddenSupplement.ledgerId]) {
+    assert.equal((await read(`stockLedger/${id}`)).status, 'rolledBack');
+  }
+  for (const id of ['pA', 'pB']) assert.equal((await read(`productions/${id}`)).lockedByCompletion, false);
+  checks.push('R5-A: closing revision detects unknown B after preview; retry restores both cards');
+
+  // R5-B. Neither a foreign parent nor a different action may be restored.
+  await reset();
+  const guardedParent = await load();
+  await patch('stockLedger/manual', {
+    status: 'active', actionType: 'manualMovement', parentLedgerId: guardedParent.ledgerId,
+    productionIds: ['pB'], items: [{ collection: 'meatStocks', docId: 'lot', field: 'remaining', before: 9999, after: 1, delta: -9998 }],
+  });
+  await patch('stockLedger/foreign', {
+    status: 'active', actionType: 'productionSupplementLoad', parentLedgerId: 'another-parent',
+    productionIds: ['pB'], items: [],
+  });
+  await patch(`productionCompletion/${D}`, { supplementLedgerIds: ['manual', 'foreign'] });
+  const guardedManual = await read('stockLedger/manual'), guardedForeign = await read('stockLedger/foreign');
+  assert.deepEqual(await atomicProductionRollback({
+    db, date: D, today: X, ledgerId: guardedParent.ledgerId,
+    staff: staffName, uid: 'office', reason: 'R5-B', assertCurrent: async () => {},
+    confirmChanged: async () => { throw Error('Unexpected stock drift'); },
+  }), { restored: true, movementLogs: 1 });
+  assert.equal(await remaining(), 5000);
+  assert.equal((await read('productions/pA')).lockedByCompletion, false);
+  assert.deepEqual(await read('stockLedger/manual'), guardedManual);
+  assert.deepEqual(await read('stockLedger/foreign'), guardedForeign);
+  checks.push('R5-B: ignore unrelated ledger references; omitted productionIds uses parent cards');
+
   assert.deepEqual(roleFailures, [], 'Role failures require Rules review; see printed errors');
   console.log(JSON.stringify({ passed: true, checks }, null, 2));
 } finally {

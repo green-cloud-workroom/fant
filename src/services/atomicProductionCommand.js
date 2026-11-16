@@ -187,6 +187,10 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
 export async function atomicProductionRollback({ db, date, today = date, ledgerId, productionIds, staff, uid,
   reason, assertCurrent, confirmChanged }) {
   await assertCurrent();
+  productionIds = Array.isArray(productionIds) ? productionIds : [];
+  const closingPreview = await getDocFromServer(doc(db, 'closings', date));
+  const closingBasis = snap => ({ exists: snap.exists(), status: snap.data()?.status, commandRevision: snap.data()?.commandRevision });
+  const previewClosingBasis = closingBasis(closingPreview);
   const ledgerRef = doc(db, 'stockLedger', ledgerId), preview = await getDocFromServer(ledgerRef);
   if (!preview.exists()) throw Error('취소할 작업 원장이 없습니다.');
   const completionPreview = await getDocFromServer(doc(db, 'productionCompletion', date));
@@ -195,7 +199,8 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
   for (const id of completionPreview.data()?.supplementLedgerIds || []) {
     if (!candidates.has(id)) candidates.set(id, await getDocFromServer(doc(db, 'stockLedger', id)));
   }
-  const supplements = [...candidates.values()].filter(s => s.exists() && s.data().status === 'active');
+  const supplements = [...candidates.values()].filter(s => s.exists() && s.data().status === 'active'
+    && s.data().parentLedgerId === ledgerId && s.data().actionType === 'productionSupplementLoad');
   supplements.sort((a, b) => {
     const at = a.data().committedAt || a.data().timestamp, bt = b.data().committedAt || b.data().timestamp;
     return at && bt ? at.toMillis() - bt.toMillis() || a.id.localeCompare(b.id) : a.id.localeCompare(b.id);
@@ -225,6 +230,9 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
       error.code = PRODUCTION_CLOSED_DAY;
       throw error;
     }
+    // Unlinked supplements arise only while D is closed; closing and releasing both change this document.
+    // Reject a changed closing basis so a retry queries those supplements before restoring.
+    if (JSON.stringify(closingBasis(closing)) !== JSON.stringify(previewClosingBasis)) throw Error('취소 근거가 변경됐습니다.');
     await assertCurrent();
     const completionRef = doc(db, 'productionCompletion', date);
     const [completion, ledger] = await Promise.all([tx.get(completionRef), tx.get(ledgerRef)]);
@@ -237,7 +245,8 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
       const id = `supp_${ledgerId}_${cardId}`;
       if (supplements.some(s => s.id === id)) continue;
       const current = await tx.get(doc(db, 'stockLedger', id));
-      if (current.exists() && current.data().status === 'active') throw Error('취소 근거가 변경됐습니다.');
+      if (current.exists() && current.data().status === 'active'
+        && current.data().parentLedgerId === ledgerId && current.data().actionType === 'productionSupplementLoad') throw Error('취소 근거가 변경됐습니다.');
     }
     if (orphanSupplements && !supplements.length) return { alreadyCancelled: true };
     if (orphanSupplements !== orphanPreview
@@ -247,6 +256,7 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
     for (const supplement of supplements) {
       const current = await tx.get(supplement.ref);
       if (!current.exists() || current.data().status !== 'active'
+        || current.data().parentLedgerId !== ledgerId || current.data().actionType !== 'productionSupplementLoad'
         || JSON.stringify(current.data().items) !== JSON.stringify(supplement.data().items)) throw Error('취소 근거가 변경됐습니다.');
     }
     const rows = new Map();
@@ -273,7 +283,7 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
         reversalOf:i.sourceLogId || null, movementSchemaVersion:2, timestamp:serverTimestamp() };
       operations.push({ ref:doc(collection(db,name)), entry });
     }
-    if (operations.length + rows.size + productions.length + supplements.length + 2 > 450) throw Error('취소 항목이 너무 많습니다.');
+    if (operations.length + rows.size + productions.length + supplements.length + (orphanSupplements ? 0 : 2) > 450) throw Error('취소 항목이 너무 많습니다.');
     await assertCurrent();
     for (const [path, r] of rows) {
       const i = final.get(path);

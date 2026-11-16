@@ -11,7 +11,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 async function setup(role = 'office') {
   const e = await environment({ instrument: {
     'src/pages/main.js': `
-      export { handleRefreshCompletion, handleSupplementRetry, renderBlockerArea, renderQuickInfo, executeProductionLoad };
+      export { handleRefreshCompletion, handleSupplementRetry, renderBlockerArea, renderQuickInfo, executeProductionLoad, handleTomorrowLoad, restoreLeftoverSupplements };
       export function configureLoadRecovery(date, completion, cards) {
         if (date === '${TODAY}') {
           completionDoc = completion;
@@ -78,6 +78,8 @@ async function setup(role = 'office') {
   });
   e.state.rows.closings = [];
   e.nodes.btnConfirmRefresh = { addEventListener: (_, callback) => { control.callback = callback; } };
+  e.nodes.btnConfirmLoad = { addEventListener: (_, callback) => { control.callback = callback; } };
+  e.nodes.m_staff = { value: 'staff' };
   e.nodes.m_refresh_staff = { value: '새 담당자' };
   const page = await e.load('src/pages/main.js');
   page.configureLateCards({
@@ -104,69 +106,89 @@ async function setup(role = 'office') {
   return { ...e, page, control, alerts };
 }
 
-test('load recovery only runs for a matching cancelled completion with a ledger', async () => {
-  for (const completion of [null,
-    { id: TODAY, status: 'completed', ledgerId: 'l' },
-    { id: PAST, status: 'cancelled', ledgerId: 'l' },
-    { id: TODAY, status: 'cancelled' },
-  ]) {
+test('load recovery skips reads and rollback without cancelled completion and ledger', async () => {
+  for (const completion of [null, { status: 'completed', ledgerId: 'l' }, { status: 'cancelled' }]) {
     const e = await setup();
-    e.page.configureLoadRecovery(TODAY, completion);
-    await e.page.executeProductionLoad(TODAY, '담당자');
+    const reads = e.state.reads.length;
+    assert.equal(await e.page.restoreLeftoverSupplements(TODAY, completion, []), false);
+    assert.equal(e.state.reads.length, reads);
     assert.equal(e.control.rollbacks.length, 0);
-    assert.equal(e.control.deductions.length, 1);
-    assert.equal(e.control.loads, 1);
+    e.page.configureLoadRecovery(TODAY, completion);
+    await e.page.handleTomorrowLoad();
+    assert.equal(e.control.rollbacks.length, 0);
   }
 });
 
-test('already-cancelled recovery proceeds without extra reload or confirmation', async () => {
+test('already-cancelled recovery runs before blockers without a recovery reload', async () => {
   const e = await setup();
-  e.page.configureLoadRecovery(TODAY, { id: TODAY, status: 'cancelled', ledgerId: 'l' });
+  e.page.configureLoadRecovery(TODAY, { status: 'cancelled', ledgerId: 'l' });
   e.control.rollback = async () => ({ alreadyCancelled: true });
-  e.control.beforeDeduction = () => assert.equal(e.control.loads, 0);
-  await e.page.executeProductionLoad(TODAY, '담당자');
+  await e.page.handleTomorrowLoad();
   assert.equal(e.control.rollbacks.length, 1);
-  assert.equal(e.control.deductions.length, 1);
-  assert.equal(e.control.loads, 1);
+  assert.equal(e.control.rollbacks[0].staff, 'unknown');
+  assert.equal(e.control.loads, 1); // existing command preparation only
+  assert.deepEqual(e.control.events, ['load', 'rollback', 'blockers', 'modal']);
   assert.equal(e.control.confirms.length, 0);
 });
 
-test('orphan recovery reloads cards before deduction for today and overdue dates', async () => {
+test('recovery reloads before both blocker checks and deduction uses fresh cards', async () => {
   for (const date of [TODAY, PAST]) {
     const e = await setup();
-    const completion = { id: date, status: 'cancelled', ledgerId: 'l' };
-    e.page.configureLoadRecovery(date, completion);
+    const completion = { status: 'cancelled', ledgerId: 'l', staffName: 'previous staff' };
     const cards = [{ id: 'pA', recipeId: 'old' }, { id: 'pB', recipeId: 'old' }];
+    const fresh = [{ id: 'pA', recipeId: 'freshA' }, { id: 'pB', recipeId: 'freshB' }, { id: 'extra', recipeId: 'other' }];
+    e.page.configureLoadRecovery(date, completion, cards);
     e.control.rollback = async args => {
       assert.equal(args.date, date);
       assert.equal(args.today, TODAY);
-      assert.equal(args.reason, '취소 뒤 남은 보충 차감 복원');
+      assert.equal(args.staff, 'previous staff');
       assert.deepEqual(plain(args.productionIds), ['pA', 'pB']);
-      await args.confirmChanged({ label: '원료' });
-      return { restored: true, orphanSupplements: 1, movementLogs: 1 };
+      return { restored: true, orphanSupplements: 1 };
     };
-    e.control.afterRollbackLoad = () => e.page.configureLoadRecovery(date, completion,
-      [{ id: 'pA', recipeId: 'freshA' }, { id: 'pB', recipeId: 'freshB' }, { id: 'extra', recipeId: 'other' }]);
-    e.control.beforeDeduction = args => {
-      assert.equal(e.control.loads, 1);
-      assert.deepEqual(plain(args.productionIds), ['pA', 'pB']);
-      assert.deepEqual(plain(args.recipeIds), ['freshA', 'freshB']);
-    };
-    await e.page.executeProductionLoad(date, '담당자', cards);
-    assert.equal(e.control.deductions.length, 1);
-    assert.equal(e.control.loads, 2);
-    assert.equal(e.control.confirms[0].title, '재고 변동 감지');
+    e.control.afterRollbackLoad = () => e.page.configureLoadRecovery(date, completion, fresh);
+    await e.page.handleTomorrowLoad(date);
+    assert.deepEqual(e.control.events, ['load', 'rollback', 'load', 'render', 'load', 'blockers', 'modal']);
+    assert.deepEqual(plain(e.control.blockers[0].cards), fresh);
+    await e.control.callback();
+    assert.equal(e.control.blockers.length, 2);
+    assert.deepEqual(plain(e.control.blockers[1].cards), fresh);
+    assert.deepEqual(plain(e.control.deductions[0].recipeIds), ['freshA', 'freshB', 'other']);
+    assert.equal(e.control.rollbacks.length, 1);
   }
 });
 
-test('orphan recovery closed-day error uses the existing load error guidance', async () => {
+test('recovery stops when overdue date changes during reload', async () => {
   const e = await setup();
-  e.page.configureLoadRecovery(TODAY, { id: TODAY, status: 'cancelled', ledgerId: 'l' });
-  e.control.rollback = async () => { throw Object.assign(Error('closed'), { code: 'production/closed-day' }); };
-  assert.equal(await e.page.executeProductionLoad(TODAY, '담당자'), 'production/closed-day');
+  e.page.configureLoadRecovery(PAST, { status: 'cancelled', ledgerId: 'l' });
+  e.control.afterRollbackLoad = () => e.page.changeLateTarget('2026-09-10');
+  await e.page.handleTomorrowLoad(PAST);
+  assert.equal(e.control.blockers.length, 0);
   assert.equal(e.control.deductions.length, 0);
+  assert.equal(e.alerts.length, 1);
+  assert.equal(e.alerts[0], '남은 차감은 복원됐습니다. 화면 기준 날짜가 바뀌어 불러오기를 이어가지 못했습니다. 메인에서 다시 진행해주세요.');
+});
+
+test('recovery errors stop before blockers and closed-day errors use existing guidance', async () => {
+  for (const closed of [false, true]) {
+    const e = await setup();
+    e.page.configureLoadRecovery(TODAY, { status: 'cancelled', ledgerId: 'l' });
+    e.control.rollback = async () => { throw Object.assign(Error('복원 검증 실패'), closed ? { code: 'production/closed-day' } : {}); };
+    await e.page.handleTomorrowLoad();
+    assert.equal(e.control.blockers.length, 0);
+    assert.equal(e.control.deductions.length, 0);
+    assert.equal(e.alerts.length, 1);
+    if (!closed) assert.match(e.alerts[0], /복원 검증 실패/);
+    else assert.match(e.alerts[0], /이미 마감/);
+  }
+});
+
+test('executeProductionLoad never restores cancelled completions', async () => {
+  const e = await setup();
+  e.page.configureLoadRecovery(TODAY, { status: 'cancelled', ledgerId: 'l' });
+  await e.page.executeProductionLoad(TODAY, 'staff');
+  assert.equal(e.control.rollbacks.length, 0);
+  assert.equal(e.control.deductions.length, 1);
   assert.equal(e.control.loads, 1);
-  assert.match(e.alerts[0], /이미 마감/);
 });
 
 test('both blocker renderers escape late-card lines and preserve the ordinary card HTML', async () => {
