@@ -68,7 +68,7 @@ export async function checkTomorrowProductionLoaded(dateStr, scope = createReadS
     readDateRows('productionCompletion', dateStr, scope, 'runDate'),
   ]);
 
-  const completed = completions.filter(row => row.runDate === dateStr && row.status === 'completed' && row.ledgerId);
+  const completed = completions.filter(row => row.runDate === dateStr && row.status === 'completed' && typeof row.ledgerId === 'string' && row.ledgerId.trim().length > 0 && !row.ledgerId.includes('/'));
   const ledgers = nextDayProductions.length ? await Promise.all(completed.map(async row => {
     const snapshot = await scope.getDoc(doc(db, 'stockLedger', row.ledgerId));
     return snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } : null;

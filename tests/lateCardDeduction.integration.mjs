@@ -290,6 +290,16 @@ try {
   assert.ok(otherBlocker.blockingData.items.some(item => item.id === 3));
   checks.push('past closed late-only date skipped, open or other blockers retained');
 
+  // 9. Invalid ledger references retain the missing-ledger pass behavior.
+  await reset();
+  await load();
+  await addB();
+  for (const ledgerId of ['bad/id', 123]) {
+    await patch(`productionCompletion/${D}`, { ledgerId });
+    assert.equal((await blocking()).totalBlocked, 0);
+  }
+  checks.push('invalid string and numeric ledger references pass without throwing');
+
   console.log(JSON.stringify({ passed: true, checks }, null, 2));
 } finally {
   try { await env.cleanup(); }

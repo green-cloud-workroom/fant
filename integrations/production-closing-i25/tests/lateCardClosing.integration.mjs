@@ -269,15 +269,39 @@ try {
   });
   checks.push('missing completion preserves exact generic message');
 
-  // 9. No scheduling sleeps: race real app/client and server/admin transactions.
+  // 9a. Force closing first, then reject addition without supplement writes.
+  await reset();
+  await load();
+  await closed('I25ClosingFirst20261023');
+  await assert.rejects(() => addB(), error => error.code === 'production-order-conflict'
+    && error.message.includes('마감해제'));
+  assert.equal((await adminDb.doc('productions/pB').get()).exists, false);
+  assert.equal((await read(`supplementStock/${sku}`)).currentQty, 20);
+  checks.push('9a closing first rejects addition and preserves supplement stock');
+
+  // 9b. Force addition first, then reject closing without a closing document.
+  await reset();
+  await load();
+  await addB();
+  await rejectedClose('I25AdditionFirst20261023', message => {
+    assert.ok(message.includes('검증 B'));
+  });
+  checks.push('9b addition first rejects closing without closing writes');
+
+  // 9c. Race real transactions with alternating 0-40ms start delays.
+  const delayed = (start, delayMs) => new Promise(resolve => setTimeout(resolve, delayMs)).then(start);
   const race = { closingFirst: 0, additionFirst: 0 };
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     await reset();
     const loaded = await load();
     const cardId = `pBRace${i}`;
     const operationId = `I25ConcurrentClose20261023Run${i}`;
     const startClose = await closeRequest(operationId);
-    const [closingResult, additionResult] = await Promise.allSettled([startClose(), addB(cardId)]);
+    const delayMs = (i % 6) * 8;
+    const [closingResult, additionResult] = await Promise.allSettled([
+      i % 2 === 0 ? delayed(startClose, delayMs) : startClose(),
+      i % 2 === 1 ? delayed(() => addB(cardId), delayMs) : addB(cardId),
+    ]);
     const closingDoc = await adminDb.doc(`closings/${D}`).get();
     const isClosed = closingDoc.exists && closingDoc.data().status === 'closed';
     const ledger = await read(`stockLedger/${loaded.ledgerId}`);
@@ -302,8 +326,8 @@ try {
       assert.fail(`race ${i}: exactly one must succeed (close=${closingResult.status}, add=${additionResult.status})`);
     }
   }
-  assert.equal(race.closingFirst + race.additionFirst, 10);
-  checks.push('10 concurrent races preserve closed/coverage invariant');
+  assert.equal(race.closingFirst + race.additionFirst, 12);
+  checks.push('9c 12 concurrent races preserve closed/coverage invariant with exactly one success');
 
   // 10. Source copy equality and behavior of app vs freshly compiled server.
   assert.deepEqual(
