@@ -228,6 +228,7 @@ test('executeProductionLoad never restores cancelled completions', async () => {
 test('both blocker renderers escape late-card lines and preserve the ordinary card HTML', async () => {
   const e = await setup();
   for (const html of [e.page.renderBlockerArea(), e.page.renderQuickInfo(false)]) {
+    assert.equal((html.match(/alert-card-stack/g) || []).length, 1);
     assert.match(html, /&lt;누락 &amp; 변경&gt;/);
     assert.match(html, /<div>&lt;img onerror=alert\(1\)&gt;<\/div>/);
     assert.match(html, /<div>A &amp; B<\/div>/);
@@ -241,6 +242,55 @@ test('both blocker renderers escape late-card lines and preserve the ordinary ca
       </div>
     `));
     assert.equal((html.match(/data-refresh-date=/g) || []).length, 0);
+  }
+});
+
+test('both blocker renderers stack late cards in order and preserve button attributes', async () => {
+  for (const id of [1, 9]) {
+    for (const [missingProductionIds, changedProductionIds, details] of [
+      [['pB'], [], ['추가: 품목 B']],
+      [[], ['pA'], ['변경: 품목 A']],
+      [['pB'], ['pA'], ['추가: 품목 B', '변경: 품목 A']],
+    ]) {
+      const e = await setup();
+      e.page.configureLateCards({ productions: [], blocking: { date: TODAY, items: [
+        { id, code: 'late-cards', jumpMenu: 'main', reason: '차감 사유',
+          missingProductionIds, changedProductionIds, details, runDate: PAST },
+        { id: 2, jumpMenu: 'egg', reason: '일반 차단' },
+      ] } });
+      const lateCards = [];
+      for (const html of [e.page.renderBlockerArea(), e.page.renderQuickInfo(false)]) {
+        const cards = html.match(/<div class="alert-card alert-card-blocker alert-card-stack">[\s\S]*?<\/button>\s*<\/div>/g) || [];
+        assert.equal(cards.length, 1);
+        assert.equal((html.match(/alert-card-stack/g) || []).length, 1);
+        const card = cards[0];
+        lateCards.push(card);
+        const order = ['<span class="alert-card-label">⛔ 차감 사유</span>',
+          ...details.map(detail => `<div>${detail}</div>`)];
+        if (changedProductionIds.length) order.push('<div>수량이 바뀐 생산은');
+        else assert.doesNotMatch(card, /수량이 바뀐 생산은/);
+        order.push('<button class="alert-card-jump"');
+        let previous = -1;
+        for (const part of order) {
+          const index = card.indexOf(part);
+          assert.ok(index > previous, part);
+          previous = index;
+        }
+        const action = missingProductionIds.length
+          ? 'data-supplement-ids="pB">다시 반영하기 →'
+          : 'data-refresh-date="2026-09-11">새로고침으로 다시 차감 →';
+        assert.ok(card.includes(`<button class="alert-card-jump" data-jump="main" data-blocker="${id}" data-date="2026-09-14" ${action}</button>`));
+        assert.equal((card.match(/<button /g) || []).length, 1);
+        assert.doesNotMatch(card, missingProductionIds.length ? /data-refresh-date/ : /data-supplement-ids/);
+        assert.ok(html.includes(`
+      <div class="alert-card alert-card-blocker">
+        <span class="alert-card-label">⛔ 일반 차단</span>
+        <button class="alert-card-jump" data-jump="egg" data-blocker="2" data-date="2026-09-14">처리하러 가기 →</button>
+      </div>
+    `));
+      }
+      assert.equal(lateCards[0], lateCards[1]);
+    }
   }
 });
 

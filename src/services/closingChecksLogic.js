@@ -456,6 +456,18 @@ export const WARNING_ITEM_META = {
   4: { label: '영양제 5봉 미만', jumpMenu: 'supplement' },
 };
 
+function blockingItemLabel(id, result) {
+  if ((id === 1 || id === 9) && result.code === LATE_CARDS) {
+    if (result.changedProductionIds?.length) {
+      return result.missingProductionIds?.length
+        ? '추가·수량 변경 생산 원료·봉투 미차감'
+        : '수량 바뀐 생산 원료·봉투 미차감';
+    }
+    return '추가된 생산 원료·봉투 미차감';
+  }
+  return BLOCKING_ITEM_META[id].label;
+}
+
 /**
  * [Phase 3a 신규]
  * 4개 차단 항목 결과를 집계해서 모달/배너용 데이터로 변환.
@@ -500,7 +512,7 @@ export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLA
     if (mergedFlags[entry.flag] && result && result.blocked) {
       items.push({
         id,
-        label: BLOCKING_ITEM_META[id].label,
+        label: blockingItemLabel(id, result),
         reason: result.reason || '',
         count: result.count || 0,
         details: result.details || [],

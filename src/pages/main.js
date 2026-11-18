@@ -1220,11 +1220,12 @@ function renderBlockerArea(data = blockingData) {
   (data.items || []).forEach(it => {
     if (it.code === LATE_CARDS) {
       cards.push(`
-      <div class="alert-card alert-card-blocker">
+      <div class="alert-card alert-card-blocker alert-card-stack">
         <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
         ${(it.details || []).map(detail => `<div>${escapeHtml(detail)}</div>`).join('')}
+        ${it.changedProductionIds?.length ? `<div>수량이 바뀐 생산은 [새로고침](대표·사무실)으로 전체 다시 차감해야 합니다.</div>` : ''}
         ${it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-supplement-ids="${escapeHtml(it.missingProductionIds.join(','))}">다시 반영하기 →</button>` : ''}
-        ${it.changedProductionIds?.length ? `<div>수량이 바뀐 생산은 [새로고침](대표·사무실)으로 전체 다시 차감해야 합니다.</div>${!it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-refresh-date="${escapeHtml(it.runDate || data.date || getToday())}">새로고침으로 다시 차감 →</button>` : ''}` : ''}
+        ${it.changedProductionIds?.length && !it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(data.date || getToday())}" data-refresh-date="${escapeHtml(it.runDate || data.date || getToday())}">새로고침으로 다시 차감 →</button>` : ''}
       </div>
       `);
       return;
@@ -2814,11 +2815,12 @@ function renderQuickInfo(isCompleted) {
   blockingData.items.forEach(it => {
     if (it.code === LATE_CARDS) {
       cards.push(`
-      <div class="alert-card alert-card-blocker">
+      <div class="alert-card alert-card-blocker alert-card-stack">
         <span class="alert-card-label">⛔ ${escapeHtml(it.reason || it.label)}</span>
         ${(it.details || []).map(detail => `<div>${escapeHtml(detail)}</div>`).join('')}
+        ${it.changedProductionIds?.length ? `<div>수량이 바뀐 생산은 [새로고침](대표·사무실)으로 전체 다시 차감해야 합니다.</div>` : ''}
         ${it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-supplement-ids="${escapeHtml(it.missingProductionIds.join(','))}">다시 반영하기 →</button>` : ''}
-        ${it.changedProductionIds?.length ? `<div>수량이 바뀐 생산은 [새로고침](대표·사무실)으로 전체 다시 차감해야 합니다.</div>${!it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-refresh-date="${escapeHtml(it.runDate || blockingData.date || getToday())}">새로고침으로 다시 차감 →</button>` : ''}` : ''}
+        ${it.changedProductionIds?.length && !it.missingProductionIds?.length ? `<button class="alert-card-jump" data-jump="${escapeHtml(it.jumpMenu)}" data-blocker="${it.id}" data-date="${escapeHtml(blockingData.date || getToday())}" data-refresh-date="${escapeHtml(it.runDate || blockingData.date || getToday())}">새로고침으로 다시 차감 →</button>` : ''}
       </div>
       `);
       return;

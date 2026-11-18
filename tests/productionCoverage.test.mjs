@@ -158,6 +158,32 @@ test('aggregation preserves legacy keys and respects disabled flag', () => {
   assert.deepEqual(result.items, []);
 });
 
+test('aggregation names only late-card items 1 and 9 by missing and changed cards', () => {
+  for (const id of [1, 9]) {
+    for (const [ids, label] of [
+      [{ missingProductionIds: ['pB'] }, '추가된 생산 원료·봉투 미차감'],
+      [{ changedProductionIds: ['pA'] }, '수량 바뀐 생산 원료·봉투 미차감'],
+      [{ missingProductionIds: ['pB'], changedProductionIds: ['pA'] }, '추가·수량 변경 생산 원료·봉투 미차감'],
+      [{}, '추가된 생산 원료·봉투 미차감'],
+      [{ missingProductionIds: [], changedProductionIds: [] }, '추가된 생산 원료·봉투 미차감'],
+    ]) {
+      const result = { blocked: true, code: LATE_CARDS, reason: '차감 확인', count: 2,
+        details: ['추가: pB', '변경: pA'], productionIds: ['pB', 'pA'], runDate: D, ...ids };
+      const { blocked, ...metadata } = result;
+      assert.deepEqual(aggregateBlockingItems({ [`item${id}`]: result }).items, [
+        { id, label, jumpMenu: 'main', ...metadata },
+      ]);
+    }
+  }
+  const blocked = { blocked: true };
+  const items = aggregateBlockingItems({ item1: blocked, item2: blocked, item7: blocked }).items;
+  assert.deepEqual(items.map(({ id, label }) => ({ id, label })), [
+    { id: 2, label: '동결건조 발주 확인 처리 안 됨' },
+    { id: 7, label: '계란 출고 미입력' },
+    { id: 1, label: '내일생산불러오기 처리 안 됨' },
+  ]);
+});
+
 test('needs sum matching meats, sort IDs, and count only requested bags', () => {
   const p = { id: 'p', rawBoxQty: 1.5, ingredientsSnapshot: [
     { autoDeductInventory: true, meatTypeId: 'z', requiredQtyG: 20 },
@@ -253,7 +279,7 @@ test('item9 uses the existing flag, appends last, and preserves optional metadat
   const item9 = own([card('pA', 2500), b]);
   const aggregated = aggregateBlockingItems({ item1: judge([a, b]), item9 });
   assert.deepEqual(aggregated.items.map(row => row.id), [1, 9]);
-  assert.equal(aggregated.items[1].label, '추가 생산 원료 차감 미반영');
+  assert.equal(aggregated.items[1].label, '추가·수량 변경 생산 원료·봉투 미차감');
   for (const key of ['code', 'productionIds', 'missingProductionIds', 'changedProductionIds', 'runDate']) {
     assert.deepEqual(aggregated.items[1][key], item9[key]);
   }
