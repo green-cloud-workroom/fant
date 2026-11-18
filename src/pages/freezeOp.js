@@ -314,6 +314,17 @@ function showCreateModal(stock, lots) {
     const date = document.getElementById('fo_date').value;
     if (!date) { alert('날짜를 입력해주세요.'); return; }
 
+    for (const [index, row] of [...document.querySelectorAll('#fo_items .fo-row')].entries()) {
+      const nameInput = row.querySelector('.fo-name');
+      const name = (nameInput?.value || '').trim();
+      const qty = parseInt(row.querySelector('.fo-qty').value) || 0;
+      if (!name && qty > 0) {
+        alert(`${index + 1}번째 줄: 판수(${qty}판)는 입력됐는데 품목이 없습니다. 품목을 선택하거나 그 줄을 삭제한 뒤 다시 저장해주세요.`);
+        nameInput?.focus();
+        return;
+      }
+    }
+
     const items = [];
     let hasErr = false;
     document.querySelectorAll('#fo_items .fo-row').forEach(row => {
