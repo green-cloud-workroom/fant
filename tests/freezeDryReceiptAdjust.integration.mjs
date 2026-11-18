@@ -228,6 +228,7 @@ test('freeze-dry receipt adjustment emulator contracts', async t => {
     for (const [label, options, extra, code] of [
       ['no change', {}, {qty: 4}, 'no-change'],
       ['missing lot', {missingLot: true}, {}, 'lot-missing'],
+      ['missing lot before no change', {missingLot: true}, {qty: 4}, 'lot-missing'],
       ['insufficient remaining', {remaining: 1}, {qty: 2}, 'insufficient-remaining'],
       ['fractional usedQty rounds to two decimals', {qty: 4.1, remaining: 1.05}, {qty: 1, expectedPreviousQty: 4.1}, 'insufficient-remaining'],
       ['missing card', {missingCard: true}, {}, 'changed-elsewhere'],
@@ -235,6 +236,7 @@ test('freeze-dry receipt adjustment emulator contracts', async t => {
       ['unreceived card', {card: {received: false}}, {}, 'changed-elsewhere'],
       ['different lotId', {card: {receivedLotId: 'other-lot'}}, {}, 'changed-elsewhere'],
       ['expectedPreviousQty mismatch', {}, {expectedPreviousQty: 3}, 'changed-elsewhere'],
+      ['expectedMutationToken mismatch', {}, {expectedMutationToken: 'stale-token'}, 'changed-elsewhere'],
     ]) await t.test(`${label}: rejects without writes`, async () => {
       const adjust = await service();
       await seed(options);
@@ -246,6 +248,32 @@ test('freeze-dry receipt adjustment emulator contracts', async t => {
         return true;
       });
       assert.deepEqual(await snapshot(), before, 'no lot, card, history or closing writes');
+    });
+
+    for (const withCardToken of [true, false]) await t.test(`unspecified expectedMutationToken accepts ${withCardToken ? 'token-bearing' : 'legacy'} card`, async () => {
+      const adjust = await service();
+      await seed();
+      if (!withCardToken) await env.withSecurityRulesDisabled(async ctx => {
+        const ref = doc(ctx.firestore(), 'productions', 'pf1');
+        const {mutationToken, ...legacy} = (await getDoc(ref)).data();
+        await setDoc(ref, legacy);
+      });
+      const before = await snapshot();
+      const args = input(office);
+      assert.equal(Object.hasOwn(args, 'expectedMutationToken'), false);
+      assert.equal((await adjust(args)).alreadyCompleted, false);
+      assertSaved(await snapshot(), before, args);
+    });
+
+    await t.test('same invocation retry precedes expectedMutationToken mismatch and writes nothing', async () => {
+      const adjust = await service();
+      await seed();
+      const args = input(office, {expectedMutationToken: seedToken});
+      await adjust(args);
+      const before = await snapshot();
+      assert.notEqual(before.card.mutationToken, args.expectedMutationToken);
+      assert.deepEqual(await adjust(args), {alreadyCompleted: true});
+      assert.deepEqual(await snapshot(), before);
     });
 
     await t.test('closed production date: rejects without writes', async () => {

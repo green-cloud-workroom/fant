@@ -7,11 +7,15 @@ import {pageEnvironment} from './helpers/pageDom.mjs';
 const productName = '고양이 검증 큐브', staff = '검증 담당자';
 const changedMessage = '삭제하려는 항목이 방금 변경되었습니다. 최신 자료를 확인한 뒤 다시 시도해주세요.';
 
-async function separation({role = 'office', remaining = 2, closed = false, prompt = staff, confirm = true} = {}) {
+async function separation({role = 'office', remaining = 2, closed = false, prompt = staff, confirm = true, updatedAt} = {}) {
   const e = await pageEnvironment('frozenSep', {role, instrument:'\nexport {deleteFrozenSepStock};'});
   try {
+    // The isolated VM uses TestDate for its clock, but structuredClone returns
+    // host Dates. Treat those as Dates here, matching the application's realm.
+    Object.defineProperty(e.context.Date, Symbol.hasInstance, {value: value => value instanceof Date});
     e.state.rows.frozenSeparation = [{id:'sep1', date:e.today, productName, stockType:'notSeparated',
-      initialQty:2, remaining, closed:false, staffName:'입고 담당자', note:'잘못 입력'}];
+      initialQty:2, remaining, closed:false, staffName:'입고 담당자', note:'잘못 입력',
+      ...(updatedAt == null ? {} : {updatedAt})}];
     e.state.rows.frozenSeparationLogs = []; e.state.rows.activityLogs = [];
     if (closed) e.state.rows.closings.push({id:e.today, status:'closed'});
     const modals = e.cache.get(resolve('src/utils/modal.js'));
@@ -141,5 +145,69 @@ test('C1.5: production UI guard retains its exact deletion-denial message', asyn
     await e.remove();
     assert.ok(e.alerts.includes('삭제 권한이 없습니다.'));
     assert.equal(e.state.writes.length, 0); assert.equal(e.state.commits.length, 0);
+  } finally { await e.cleanup(); }
+});
+
+test('stock used 2 -> 1.5 -> 2 at publication rejects changed updatedAt without writes', async () => {
+  const e = await separation({updatedAt:new Date('2026-09-14T00:00:00Z')});
+  try {
+    let injected = 0, otherState;
+    intercept(e, () => {
+      if (injected) return;
+      injected++;
+      const row = e.state.rows.frozenSeparation[0];
+      row.remaining = 1.5;
+      row.updatedAt = new Date('2026-09-14T00:01:00Z');
+      row.remaining = 2;
+      row.updatedAt = new Date('2026-09-14T00:02:00Z');
+      otherState = structuredClone(e.state.rows);
+    });
+    await e.remove();
+    assert.equal(injected, 1);
+    assert.equal(e.state.rows.frozenSeparation[0].initialQty, 2);
+    assert.equal(e.state.rows.frozenSeparation[0].remaining, 2);
+    assert.deepEqual(e.state.rows, otherState);
+    assert.equal(e.state.writes.length, 0);
+    assert.equal(e.state.commits.length, 0);
+    assert.ok(e.alerts.some(x => x.includes(changedMessage)));
+  } finally { await e.cleanup(); }
+});
+
+for (const timestamps of ['neither', 'same instant']) test(`updatedAt ${timestamps}: deletion remains allowed`, async () => {
+  const time = new Date('2026-09-14T00:00:00Z');
+  const e = await separation({updatedAt:timestamps === 'neither' ? undefined : time});
+  try {
+    if (timestamps === 'same instant') {
+      e.state.rows.frozenSeparation[0].updatedAt = new Date(time.getTime());
+      assert.notEqual(e.stock.updatedAt, e.state.rows.frozenSeparation[0].updatedAt);
+    }
+    if (timestamps === 'neither') {
+      assert.equal(Object.hasOwn(e.stock, 'updatedAt'), false);
+      assert.equal(Object.hasOwn(e.state.rows.frozenSeparation[0], 'updatedAt'), false);
+    }
+    await e.remove();
+    invariant(e);
+    assert.equal(e.state.rows.frozenSeparation[0].status, 'deleted');
+    assert.equal(e.state.commits.length, 1);
+    assert.equal(e.state.commits[0].length, 3);
+    assert.ok(e.alerts.includes('삭제 완료!'));
+  } finally { await e.cleanup(); }
+});
+
+for (const timestamps of ['screen only', 'server only']) test(`updatedAt ${timestamps}: pre-save verification blocks deletion without writes`, async () => {
+  const time = new Date('2026-09-14T00:00:00Z');
+  const e = await separation({updatedAt:timestamps === 'screen only' ? time : undefined});
+  try {
+    // Changing timestamp presence after rendering invalidates the screen baseline.
+    if (timestamps === 'screen only') delete e.state.rows.frozenSeparation[0].updatedAt;
+    else e.state.rows.frozenSeparation[0].updatedAt = time;
+    const before = structuredClone(e.state.rows);
+    await e.remove();
+    assert.deepEqual(e.state.rows, before);
+    assert.equal(e.state.writes.length, 0);
+    assert.equal(e.state.commits.length, 0);
+    assert.notEqual(e.state.rows.frozenSeparation[0].status, 'deleted');
+    invariant(e);
+    assert.ok(e.alerts.some(x => x.includes('다른 작업으로 원본이 변경되었습니다. 입력을 보존한 뒤 최신 자료를 다시 불러와주세요.')));
   } finally { await e.cleanup(); }
 });

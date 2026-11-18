@@ -130,6 +130,21 @@ test('B1.6: legacy lot changed at publication is rejected without writes', async
   } finally { await e.cleanup(); }
 });
 
+test('legacy string remaining is compared numerically while preserving restoration expression', async () => {
+  const e = await pan({legacy:true, remaining:'7'});
+  try {
+    assert.equal(e.state.rows.frozenPanLots[0].remaining, '7');
+    await e.cancel();
+    // 기존 동작 보존, 별도 결함: lot.remaining + restore 는 문자열 이어붙임이다.
+    assertCancelled(e, '7' + 3);
+    assert.equal(e.state.rows.frozenPanLots[0].remaining, '73');
+    assert.equal(e.state.rows.frozenPanLots[1].remaining, 4);
+    assert.equal(e.state.rows.stockLedger.length, 0);
+    assert.equal(e.prompts.length, 0);
+    assert.equal(e.alerts.some(x => x.includes(changedMessage)), false);
+  } finally { await e.cleanup(); }
+});
+
 for (const guard of ['production', 'reason', 'closed', 'before']) test(`B1.7: ${guard} guard preserves all documents`, async () => {
   const e = await pan({role:guard === 'production' ? 'production' : 'office', closed:guard === 'closed'});
   try {

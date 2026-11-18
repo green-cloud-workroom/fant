@@ -105,7 +105,7 @@ export async function saveFirstFreezeDryReceipt({ db, productionId, date, produc
   });
 }
 
-export async function adjustFreezeDryReceipt({ db, productionId, date, lotId, isTender, qty, expectedPreviousQty, productName, staffName, today, mutationToken }) {
+export async function adjustFreezeDryReceipt({ db, productionId, date, lotId, isTender, qty, expectedPreviousQty, expectedMutationToken, productName, staffName, today, mutationToken }) {
   if (!Number.isFinite(qty) || qty <= 0) {
     throw new Error('입고 수량은 유한한 양수여야 합니다.');
   }
@@ -124,6 +124,8 @@ export async function adjustFreezeDryReceipt({ db, productionId, date, lotId, is
 
   return runTransaction(db, async tx => {
     const productionSnap = await tx.get(productionRef);
+    const lotSnap = await tx.get(lotRef);
+    const closingSnap = await tx.get(closingRef);
     const production = productionSnap.data();
     if (!productionSnap.exists() || production.status === 'deleted' || production.date !== date
         || production.received !== true || production.receivedLotId !== lotId) {
@@ -134,18 +136,17 @@ export async function adjustFreezeDryReceipt({ db, productionId, date, lotId, is
     if (production.mutationToken === mutationToken && production.receivedFreezeQty === qty) {
       return { alreadyCompleted: true };
     }
-    if (Number(production.receivedFreezeQty || 0) !== expectedPreviousQty) {
+    if (Number(production.receivedFreezeQty || 0) !== expectedPreviousQty
+        || (typeof expectedMutationToken === 'string' && production.mutationToken !== expectedMutationToken)) {
       throw Object.assign(new Error('다른 화면에서 이 입고 내용이 먼저 수정되었습니다. 화면을 다시 열어 확인해주세요.'), {
         code: 'freezeDryReceipt/changed-elsewhere',
       });
     }
-    const lotSnap = await tx.get(lotRef);
     if (!lotSnap.exists()) {
       throw Object.assign(new Error('원본 입고 건을 찾을 수 없습니다.'), {
         code: 'freezeDryReceipt/lot-missing',
       });
     }
-    const closingSnap = await tx.get(closingRef);
     if (closingSnap.exists() && closingSnap.data().status === 'closed') {
       throw new Error('마감된 날짜에는 입력할 수 없습니다.');
     }

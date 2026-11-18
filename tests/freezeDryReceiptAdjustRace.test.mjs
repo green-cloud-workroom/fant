@@ -187,6 +187,7 @@ test('7: concurrent consumption rejects 4 -> 2 using latest usedQty 3', async ()
 for (const [label, options, message] of [
   ['no change', {qty: 4}, '변경된 수량이 없습니다.'],
   ['missing lot', {missingLot: true}, missingMessage],
+  ['missing lot with unchanged quantity', {missingLot: true, qty: 4}, missingMessage],
   ['insufficient remaining', {remaining: 1, qty: 2}, insufficientMessage],
 ]) test(`8: existing guidance: ${label}`, async () => {
   const e = await setup(options);
@@ -195,5 +196,31 @@ for (const [label, options, message] of [
     await e.fire('#fd_confirm');
     assertRejected(e, message);
     assert.deepEqual(plain(e.state.rows), before);
+  } finally { await e.cleanup(); }
+});
+
+test('card corrected 4 -> 6 -> 4 at write rejects stale 4 -> 5 by mutation token', async () => {
+  const e = await setup({qty: 5});
+  try {
+    let otherState;
+    const injected = injectAtWrite(e, () => {
+      e.state.rows.productions = e.state.rows.productions.map(p => ({...p,
+        mutationToken: 'adjust-other-writer-returned-to-four'}));
+      e.state.rows.breadPanLogs.push(
+        {id: 'other-up', timestamp: new Date(), ...logFields({date: e.today,
+          lotDate: e.lotDate, isTender: false, qty: 2, before: 4, after: 6})},
+        {id: 'other-back', timestamp: new Date(), ...logFields({date: e.today,
+          lotDate: e.lotDate, isTender: false, qty: -2, before: 6, after: 4})},
+      );
+      otherState = plain(e.state.rows);
+    });
+    await e.fire('#fd_confirm');
+    injected();
+    assertRejected(e, changedMessage);
+    assert.deepEqual(plain(e.state.rows), otherState);
+    assert.equal(e.state.rows.productions[0].receivedFreezeQty, 4);
+    assert.equal(e.state.rows.breadPanLots[0].initialQty, 4);
+    assert.equal(e.state.rows.breadPanLots[0].remaining, 4);
+    assert.equal(e.state.rows.breadPanLogs.filter(log => log.type === 'adjust').length, 2);
   } finally { await e.cleanup(); }
 });

@@ -14,6 +14,7 @@ import { getActiveFreezeDryRecipes, getRecipeOptionsHtml } from '../utils/recipe
 import { blockIfClosed } from '../utils/closingGuard.js';
 import { showConfirmModal, showPromptModal } from '../utils/modal.js';
 import { recordActivity } from '../services/activityLogs.js';
+import { fingerprint } from '../services/actionGateway.js';
 
 let freezeDryRecipes = [];
 const QTY_EPSILON = 0.000001;
@@ -557,6 +558,8 @@ async function deleteFrozenSepStock(stock) {
     const snap = await tx.get(stockRef);
     const latest = snap.exists() ? snap.data() : null;
     if (!latest || latest.status === 'deleted' || latest.closed === true
+      || (stock.updatedAt != null && latest.updatedAt != null
+        && fingerprint(stock.updatedAt) !== fingerprint(latest.updatedAt))
       || Math.abs(Number(latest.remaining || 0) - remainingQty) > QTY_EPSILON
       || Math.abs(Number(latest.initialQty || 0) - Number(latest.remaining || 0)) > QTY_EPSILON) {
       throw new Error('삭제하려는 항목이 방금 변경되었습니다. 최신 자료를 확인한 뒤 다시 시도해주세요.');

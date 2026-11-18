@@ -2408,16 +2408,12 @@ async function openFreezeDryReceiptModal(productionId) {
 
 async function adjustExistingFreezeDryReceipt({ p, productName, qty, staffName, isTender }) {
   const previousQty = Number(p.receivedFreezeQty || 0);
-  const delta = isTender ? qty - previousQty : round2(qty - previousQty);
-  if (delta === 0) {
-    alert('변경된 수량이 없습니다.');
-    return false;
-  }
 
   try {
     await adjustFreezeDryReceipt({
       db, productionId: p.id, date: p.date, lotId: p.receivedLotId,
       isTender, qty, expectedPreviousQty: previousQty, productName, staffName,
+      expectedMutationToken: p.mutationToken,
       today: getToday(), mutationToken: newProductionWriteToken(),
     });
     return true;

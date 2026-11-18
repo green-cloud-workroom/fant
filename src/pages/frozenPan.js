@@ -1480,7 +1480,7 @@ async function cancelOrder(row, lots, staff, reason) {
       }
       for (const {ref, lot} of legacyRestorations.values()) {
         const snap = await tx.get(ref);
-        if (!snap.exists() || Number(snap.data().remaining) !== lot.remaining) {
+        if (!snap.exists() || Number(snap.data().remaining) !== Number(lot.remaining)) {
           throw new Error(changedMessage);
         }
       }
