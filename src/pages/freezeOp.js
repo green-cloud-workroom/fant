@@ -436,12 +436,13 @@ function buildColorMapFromItems(items) {
 
 function buildLayoutGridHtml(slots, items) {
   const colorMap = buildColorMapFromItems(items);
+  const assignedByRow = assignedCountsByRow(items, slots);
 
   const legendHtml = `
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
       ${(items || []).map((item, idx) => {
         const color = SLOT_COLORS[idx % SLOT_COLORS.length];
-        const assigned = (slots || []).filter(s => s === item.productName).length;
+        const assigned = assignedByRow[idx];
         return `<div style="display:flex;align-items:center;gap:4px;font-size:12px;">
           <div style="width:12px;height:12px;border-radius:3px;background:${color};flex-shrink:0;"></div>
           <span>${esc(item.productName)}</span>
@@ -555,10 +556,11 @@ function renderBuilderProducts() {
   const el = document.getElementById('bp_products');
   if (!el) return;
   const items = _builderOrder.items || [];
+  const assignedByRow = assignedCountsByRow(items, _slots);
 
-  el.innerHTML = items.map(item => {
+  el.innerHTML = items.map((item, idx) => {
     const color = _colorMap[item.productName] || '#ccc';
-    const assigned = _slots.filter(s => s === item.productName).length;
+    const assigned = assignedByRow[idx];
     const remaining = item.panCount - assigned;
     const isActive = _activeProduct === item.productName;
 
@@ -594,9 +596,9 @@ function renderBuilderGrid() {
   const el = document.getElementById('bp_grid');
   if (!el) return;
 
-  const activeItem = _builderOrder.items?.find(i => i.productName === _activeProduct);
+  const activeItems = (_builderOrder.items || []).filter(i => i.productName === _activeProduct);
   const assignedActive = _activeProduct ? _slots.filter(s => s === _activeProduct).length : 0;
-  const canPlace = activeItem ? assignedActive < activeItem.panCount : false;
+  const canPlace = activeItems.length > 0 && assignedActive < activeItems.reduce((sum, item) => sum + item.panCount, 0);
   const activeColor = _activeProduct ? _colorMap[_activeProduct] : null;
 
   let html = `<div style="display:grid;grid-template-columns:repeat(3,66px);gap:3px;">`;
@@ -658,6 +660,24 @@ function renderBuilderGrid() {
 }
 
 // ─── Utilities ────────────────────────────────────────────────────
+
+function assignedCountsByRow(items, slots) {
+  const rows = items || [];
+  const remainingByName = new Map();
+  const lastRowByName = new Map();
+  (slots || []).forEach(name => {
+    remainingByName.set(name, (remainingByName.get(name) || 0) + 1);
+  });
+  rows.forEach((item, idx) => lastRowByName.set(item.productName, idx));
+  return rows.map((item, idx) => {
+    const remaining = remainingByName.get(item.productName) || 0;
+    // Keep legacy excess visible on the last row for this product name.
+    const assigned = lastRowByName.get(item.productName) === idx
+      ? remaining : Math.min(remaining, item.panCount);
+    remainingByName.set(item.productName, remaining - assigned);
+    return assigned;
+  });
+}
 
 function esc(value) {
   return String(value ?? '')
@@ -734,6 +754,7 @@ async function cancelOrder(order) {
 function printLayout(order, slots, colorMap) {
   const items = order.items || [];
   const assigned = (slots || []).filter(Boolean).length;
+  const assignedByRow = assignedCountsByRow(items, slots);
 
   const cells = Array.from({ length: TOTAL_SLOTS }, (_, i) => {
     const row = Math.floor(i / COLS) + 1;
@@ -748,7 +769,7 @@ function printLayout(order, slots, colorMap) {
 
   const legendItems = items.map((item, idx) => {
     const color = colorMap[item.productName] || SLOT_COLORS[idx % SLOT_COLORS.length];
-    const cnt = (slots || []).filter(s => s === item.productName).length;
+    const cnt = assignedByRow[idx];
     return `<div class="legend-item">
       <div class="legend-dot" style="background:${color};"></div>
       <span>${esc(item.productName)}</span>
