@@ -318,9 +318,12 @@ function showCreateModal(stock, lots) {
       const nameInput = row.querySelector('.fo-name');
       const name = (nameInput?.value || '').trim();
       const qty = parseInt(row.querySelector('.fo-qty').value) || 0;
+      if (qty < 0) {
+        alert(`${index + 1}번째 줄: 판수는 1 이상으로 입력해주세요. (입력값: ${qty})`);
+        return;
+      }
       if (!name && qty > 0) {
         alert(`${index + 1}번째 줄: 판수(${qty}판)는 입력됐는데 품목이 없습니다. 품목을 선택하거나 그 줄을 삭제한 뒤 다시 저장해주세요.`);
-        nameInput?.focus();
         return;
       }
     }
@@ -598,7 +601,7 @@ function renderBuilderGrid() {
 
   const activeItems = (_builderOrder.items || []).filter(i => i.productName === _activeProduct);
   const assignedActive = _activeProduct ? _slots.filter(s => s === _activeProduct).length : 0;
-  const canPlace = activeItems.length > 0 && assignedActive < activeItems.reduce((sum, item) => sum + item.panCount, 0);
+  const canPlace = activeItems.length > 0 && assignedActive < activeItems.reduce((sum, item) => sum + (Number(item.panCount) || 0), 0);
   const activeColor = _activeProduct ? _colorMap[_activeProduct] : null;
 
   let html = `<div style="display:grid;grid-template-columns:repeat(3,66px);gap:3px;">`;
@@ -673,7 +676,7 @@ function assignedCountsByRow(items, slots) {
     const remaining = remainingByName.get(item.productName) || 0;
     // Keep legacy excess visible on the last row for this product name.
     const assigned = lastRowByName.get(item.productName) === idx
-      ? remaining : Math.min(remaining, item.panCount);
+      ? remaining : Math.min(remaining, Number(item.panCount) || 0);
     remainingByName.set(item.productName, remaining - assigned);
     return assigned;
   });

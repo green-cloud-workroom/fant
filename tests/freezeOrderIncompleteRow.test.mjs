@@ -9,6 +9,7 @@ const lotId = 'i23-lot';
 const plain = value => JSON.parse(JSON.stringify(value));
 const item = panCount => ({productName, panCount, isVirtual: false});
 const message = (n, q) => `${n}번째 줄: 판수(${q}판)는 입력됐는데 품목이 없습니다. 품목을 선택하거나 그 줄을 삭제한 뒤 다시 저장해주세요.`;
+const negativeMessage = (n, q) => `${n}번째 줄: 판수는 1 이상으로 입력해주세요. (입력값: ${q})`;
 const rows = e => [...e.document.querySelectorAll('#fo_items .fo-row')];
 const total = e => e.document.querySelector('#fo_total').textContent;
 
@@ -54,9 +55,6 @@ function onlyOrder(e, pans, displayedTotal) {
 test('I23 A: unnamed stock row blocks all writes and preserves inputs and total', async () => screen(async e => {
   await incompleteStockRows(e);
   const before = plain(e.state.rows.frozenPanLots);
-  const name = rows(e)[1].querySelector('.fo-name');
-  let focused = false;
-  name.focus = () => { focused = true; };
   await e.fire('#fo_save');
   assert.equal(e.state.rows.freezeOrders.length, 0);
   assert.deepEqual(plain(e.state.rows.frozenPanLots), before);
@@ -68,7 +66,6 @@ test('I23 A: unnamed stock row blocks all writes and preserves inputs and total'
   assert.deepEqual(rows(e).map(row => row.querySelector('.fo-name').value), [productName, '']);
   assert.deepEqual(rows(e).map(row => row.querySelector('.fo-qty').value), ['2', '3']);
   assert.equal(total(e), '5');
-  assert.equal(focused, true, 'focus returns to the incomplete row');
 }));
 
 test('I23 B: selecting the missing product after rejection saves five pans once', async () => screen(async e => {
@@ -143,3 +140,58 @@ test('I23 E: normal seven-pan order preserves the race-test stored fields', asyn
   assert.equal(order.createdBy, 'office');
   assert.equal(e.state.rows.frozenPanLots[0].closed, false);
 }));
+
+for (const virtual of [false, true]) {
+  for (const name of [productName, '']) {
+    test(`I23 F: negative ${virtual ? 'virtual' : 'stock'} row ${name ? 'with' : 'without'} product blocks all writes`, async () => screen(async e => {
+      await fillRow(e, rows(e)[0], productName, 2);
+      await e.fire(virtual ? '#fo_addVirtual' : '#fo_addStock');
+      await fillRow(e, rows(e)[1], name, -1);
+      assert.equal(total(e), '1');
+      const before = plain(e.state.rows.frozenPanLots);
+      await e.fire('#fo_save');
+      assert.deepEqual(e.alerts, [negativeMessage(2, -1)]);
+      assert.equal(e.state.rows.freezeOrders.length, 0);
+      assert.equal(e.state.writes.length, 0);
+      assert.equal(e.state.commits.length, 0);
+      assert.deepEqual(plain(e.state.rows.frozenPanLots), before);
+      assert.equal(rows(e).length, 2);
+      assert.deepEqual(rows(e).map(row => row.querySelector('.fo-name').value), [productName, name]);
+      assert.deepEqual(rows(e).map(row => row.querySelector('.fo-qty').value), ['2', '-1']);
+      assert.equal(rows(e)[1].classList.contains('fo-virtual'), virtual);
+      assert.equal(total(e), '1');
+    }));
+  }
+}
+
+for (const [qty, savedPans] of [['0', 2], ['2.9', 4]]) {
+  test(`I23 G: product row with ${qty} pans keeps displayed and saved totals equal`, async () => screen(async e => {
+    await fillRow(e, rows(e)[0], productName, 2);
+    await e.fire('#fo_addStock');
+    await fillRow(e, rows(e)[1], productName, qty);
+    const displayedTotal = total(e);
+    assert.equal(Number(displayedTotal), savedPans);
+    await e.fire('#fo_save');
+    const order = onlyOrder(e, savedPans, displayedTotal);
+    assert.deepEqual(plain(order.items), qty === '0' ? [item(2)] : [item(2), item(2)]);
+    assert.deepEqual(e.alerts, ['발주서 저장 완료! 동결판 재고가 차감되었습니다.']);
+  }));
+}
+
+for (const [firstName, firstQty, secondName, secondQty, expected] of [
+  ['', 3, '', 4, message(1, 3)],
+  ['', 3, productName, -1, message(1, 3)],
+  [productName, -1, '', 3, negativeMessage(1, -1)],
+]) {
+  test(`I23 H: reports only the first row problem (${firstName || 'unnamed'}, ${firstQty}; ${secondQty})`, async () => screen(async e => {
+    await fillRow(e, rows(e)[0], firstName, firstQty);
+    await e.fire('#fo_addStock');
+    await fillRow(e, rows(e)[1], secondName, secondQty);
+    await e.fire('#fo_save');
+    assert.deepEqual(e.alerts, [expected]);
+    assert.equal(e.state.rows.freezeOrders.length, 0);
+    assert.equal(e.state.writes.length, 0);
+    assert.equal(e.state.commits.length, 0);
+    assert.equal(rows(e).length, 2);
+  }));
+}

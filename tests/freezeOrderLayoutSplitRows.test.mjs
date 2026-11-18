@@ -21,7 +21,7 @@ async function screen(run, {items = splitItems(), layout = null} = {}) {
     instrument: '\nexport {showBuilderModal, showDetailModal, buildLayoutGridHtml, printLayout, buildColorMapFromItems};'});
   try {
     const order = {id: 'fo1', date: e.today, status: 'active', layout, items,
-      totalPans: items.reduce((sum, row) => sum + row.panCount, 0),
+      totalPans: items.reduce((sum, row) => sum + (Number(row.panCount) || 0), 0),
       deductions: items.filter(row => !row.isVirtual).map(row => ({
         lotId: row.productName === P ? 'i22-p-lot' : 'i22-q-lot',
         productName: row.productName, amount: row.panCount,
@@ -50,8 +50,8 @@ function assertCards(e, counts, statuses) {
   const nodes = cards(e);
   assert.equal(nodes.length, counts.length, 'one card remains for every original item row');
   counts.forEach((count, index) => {
-    assert.ok(nodes[index].textContent.includes(count), nodes[index].textContent);
-    assert.ok(nodes[index].textContent.includes(statuses[index]), nodes[index].textContent);
+    assert.equal(nodes[index].children[1].textContent, count);
+    assert.equal(nodes[index].children[2].textContent, statuses[index]);
   });
 }
 
@@ -140,19 +140,11 @@ for (const [count, expected] of [
   test(`I22 D: read-only legend splits ${count} cells without changing row count`, async () => screen(async (e, order) => {
     const counts = readOnlyCounts(e, layoutOf(count), order.items);
     assert.deepEqual(counts, expected);
-    if (count === 5) {
-      assert.ok(!counts.includes('5/2판'));
-      assert.ok(!counts.includes('5/3판'));
-    }
   }));
 
   test(`I22 E: captured print legend splits ${count} cells without changing row count`, async () => screen(async (e, order) => {
     const counts = printCounts(e, order, layoutOf(count));
     assert.deepEqual(counts, expected);
-    if (count === 5) {
-      assert.ok(!counts.includes('5/2판'));
-      assert.ok(!counts.includes('5/3판'));
-    }
     assert.equal(e.state.writes.length, 0);
   }));
 }
@@ -193,3 +185,65 @@ test('I22 F: single seven-pan row still allows exactly seven cells', async () =>
   assert.equal(placed(e, P), 6);
   assertCards(e, ['6/7판'], ['1판 남음']);
 }, {items: [item(P, 7)]}));
+
+for (const [items, limit, counts] of [
+  [[item(P, '2'), item(P, '3')], 5, ['2/2판', '3/3판']],
+  [[item(P, '2')], 2, ['2/2판']],
+]) {
+  test(`I22 G: string pan counts in ${items.length} rows allow exactly ${limit} placements`, async () => screen(async (e, order) => {
+    await select(e, P);
+    await place(e, Array.from({length: limit}, (_, i) => i));
+    assert.equal(placed(e, P), limit);
+    await place(e, [limit]);
+    assert.equal(placed(e, P), limit);
+    assert.equal(slots(e)[limit].querySelectorAll('span').length, 1);
+    assertCards(e, counts, counts.map(() => '✓ 완료'));
+    assert.deepEqual(readOnlyCounts(e, layoutOf(limit), order.items), counts);
+    assert.deepEqual(printCounts(e, order, layoutOf(limit)), counts);
+    assert.equal(e.state.writes.length, 0);
+  }, {items}));
+}
+
+test('I22 H: same-name stock and virtual rows share five placements with separate counts', async () => screen(async (e, order) => {
+  await select(e, P);
+  await place(e, [0, 1, 2, 3, 4, 5]);
+  assert.equal(placed(e, P), 5);
+  assert.equal(slots(e)[5].querySelectorAll('span').length, 1);
+  assertCards(e, ['2/2판', '3/3판'], ['✓ 완료', '✓ 완료']);
+  assert.deepEqual(readOnlyCounts(e, layoutOf(5), order.items), ['2/2판', '3/3판']);
+  assert.deepEqual(printCounts(e, order, layoutOf(5)), ['2/2판', '3/3판 [가상]']);
+  assert.equal(e.state.writes.length, 0);
+}, {items: [item(P, 2), item(P, 3, true)]}));
+
+test('I22 I: separated same-name rows keep item order and individual product limits', async () => screen(async (e, order) => {
+  await select(e, P);
+  await place(e, [0, 1, 2, 3, 4, 5]);
+  assert.equal(placed(e, P), 5);
+  await select(e, Q);
+  await place(e, [5, 6]);
+  assert.equal(placed(e, Q), 1);
+  assert.equal(placed(e, P), 5);
+  assert.equal(slots(e)[6].querySelectorAll('span').length, 1);
+  const counts = ['2/2판', '1/1판', '3/3판'];
+  assertCards(e, counts, ['✓ 완료', '✓ 완료', '✓ 완료']);
+  const layout = [P, P, P, P, P, Q, ...new Array(39).fill(null)];
+  assert.deepEqual(readOnlyCounts(e, layout, order.items), counts);
+  assert.deepEqual(printCounts(e, order, layout), counts);
+  assert.equal(e.state.writes.length, 0);
+}, {items: [item(P, 2), item(Q, 1), item(P, 3)]}));
+
+test('I22 J: legacy layout with an absent product opens without changing existing row counts', async () => {
+  const layout = layoutOf(5);
+  layout[5] = '발주에 없는 옛 품목';
+  await screen(async (e, order) => {
+    assert.equal(slots(e).length, 45);
+    assert.equal(placed(e, P), 5);
+    assert.equal(placed(e, layout[5]), 1);
+    const counts = ['2/2판', '3/3판'];
+    assertCards(e, counts, ['✓ 완료', '✓ 완료']);
+    assert.deepEqual(readOnlyCounts(e, layout, order.items), counts);
+    assert.deepEqual(printCounts(e, order, layout), counts);
+    assert.deepEqual(plain(order.layout), layout);
+    assert.equal(e.state.writes.length, 0);
+  }, {layout});
+});
