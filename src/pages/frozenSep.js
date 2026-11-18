@@ -515,7 +515,6 @@ function renderProductCard(name, stocks, logs, balances, canDelete) {
 
 async function deleteFrozenSepStock(stock) {
  return runPageCommand(frozenSepResource,async command=>{
-  const {writeBatch,recordActivity}=commandWrites(command);
 
   if (!canDeleteFrozenSepStock()) {
     alert('삭제 권한이 없습니다.');
@@ -548,47 +547,54 @@ async function deleteFrozenSepStock(stock) {
   });
   if (!ok) return;
 
-  const batch = writeBatch(db);
   const stockRef = doc(db, 'frozenSeparation', stock.id);
   const logRef = doc(collection(db, 'frozenSeparationLogs'));
+  const activityRef = doc(collection(db, 'activityLogs'));
   const now = new Date();
   const deleteStaff = staff.trim();
 
-  batch.update(stockRef, {
-    remaining: 0,
-    closed: true,
-    status: 'deleted',
-    deletedAt: now,
-    deletedBy: deleteStaff,
-    updatedAt: now,
-  });
-  batch.set(logRef, {
-    date: getToday(),
-    timestamp: now,
-    type: 'delete',
-    productName: stock.productName,
-    fromStockType: stock.stockType,
-    qty: -remainingQty,
-    staffName: deleteStaff,
-    note: 'wrong input delete',
-    sourceStockId: stock.id,
-  });
-
-  await batch.commit();
-
-  await recordActivity({
-    action: 'frozenSep',
-    subAction: 'delete',
-    date: getToday(),
-    staff: deleteStaff,
-    message: `동결 분리작업 삭제 — ${stock.productName} ${formatQty(remainingQty)}개 (${stockTypeLabel}) / 담당: ${deleteStaff}`,
-    details: {
-      frozenSeparationId: stock.id,
+  await commandWrites(command).runTransaction(db, async tx => {
+    const snap = await tx.get(stockRef);
+    const latest = snap.exists() ? snap.data() : null;
+    if (!latest || latest.status === 'deleted' || latest.closed === true
+      || Math.abs(Number(latest.remaining || 0) - remainingQty) > QTY_EPSILON
+      || Math.abs(Number(latest.initialQty || 0) - Number(latest.remaining || 0)) > QTY_EPSILON) {
+      throw new Error('삭제하려는 항목이 방금 변경되었습니다. 최신 자료를 확인한 뒤 다시 시도해주세요.');
+    }
+    tx.update(stockRef, {
+      remaining: 0,
+      closed: true,
+      status: 'deleted',
+      deletedAt: now,
+      deletedBy: deleteStaff,
+      updatedAt: now,
+    });
+    tx.set(logRef, {
+      date: getToday(),
+      timestamp: now,
+      type: 'delete',
       productName: stock.productName,
-      qty: remainingQty,
-      stockType: stock.stockType,
-      note: stock.note || null,
-    },
+      fromStockType: stock.stockType,
+      qty: -remainingQty,
+      staffName: deleteStaff,
+      note: 'wrong input delete',
+      sourceStockId: stock.id,
+    });
+
+    await recordActivity({
+      action: 'frozenSep',
+      subAction: 'delete',
+      date: getToday(),
+      staff: deleteStaff,
+      message: `동결 분리작업 삭제 — ${stock.productName} ${formatQty(remainingQty)}개 (${stockTypeLabel}) / 담당: ${deleteStaff}`,
+      details: {
+        frozenSeparationId: stock.id,
+        productName: stock.productName,
+        qty: remainingQty,
+        stockType: stock.stockType,
+        note: stock.note || null,
+      },
+    }, {batch:tx, ref:activityRef});
   });
 
   const [newStocks, newLogs] = await Promise.all([loadFrozenSepStocks(), loadFrozenSepLogs()]);
