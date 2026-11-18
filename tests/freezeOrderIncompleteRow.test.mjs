@@ -164,6 +164,25 @@ for (const virtual of [false, true]) {
   }
 }
 
+for (const [name, qty, expected] of [
+  [productName, '-0.5', negativeMessage(2, '-0.5')],
+  [productName, '-1.5', negativeMessage(2, '-1.5')],
+  ['', '0.5', message(2, '0.5')],
+]) {
+  test(`I23 fractional preflight: ${name || 'unnamed'} ${qty} blocks all writes`, async () => screen(async e => {
+    await fillRow(e, rows(e)[0], productName, 2);
+    await e.fire('#fo_addStock');
+    await fillRow(e, rows(e)[1], name, qty);
+    const before = plain(e.state.rows);
+    await e.fire('#fo_save');
+    assert.deepEqual(e.alerts, [expected]);
+    assert.deepEqual(plain(e.state.rows), before);
+    assert.equal(e.state.writes.length, 0);
+    assert.equal(e.state.commits.length, 0);
+    assert.equal(rows(e)[1].querySelector('.fo-qty').value, qty);
+  }));
+}
+
 for (const [qty, savedPans] of [['0', 2], ['2.9', 4]]) {
   test(`I23 G: product row with ${qty} pans keeps displayed and saved totals equal`, async () => screen(async e => {
     await fillRow(e, rows(e)[0], productName, 2);
