@@ -125,12 +125,14 @@ export async function readProductionClosingChecks(tx: Transaction, db: Firestore
       const reasons = lateCards.map(item => {
         const details = item.details.slice(0, 5).join(', ')
           + (item.details.length > 5 ? ` 외 ${item.details.length - 5}건` : '')
-        return `${item.reason} (${details})`
+        return `${(item.title || item.reason).replace(/\.$/, '')} (${item.id === 9 ? '오늘 생산: ' : '다음 생산: '}${details})`
       }).join(' / ')
       const changedOnly = lateCards.every(item => !item.missingProductionIds?.length && item.changedProductionIds?.length)
       const guidance = changedOnly
-        ? '. 메인에서 [새로고침](대표·사무실)으로 전체 다시 차감한 뒤 마감해주세요.'
-        : '. 메인에서 [다시 반영하기] 후 마감해주세요.'
+        ? '. 대표·사무실 계정이 메인에서 [전체 다시 차감]을 한 뒤 마감해주세요.'
+        : lateCards.every(item => !item.changedProductionIds?.length)
+          ? '. 메인에서 [다시 시도]를 누른 뒤 마감해주세요.'
+          : '. 추가된 생산은 메인에서 [다시 시도]를 누르고, 수량이 바뀐 생산은 대표·사무실 계정이 [전체 다시 차감]을 한 뒤 마감해주세요.'
       const otherCount = result.totalBlocked - lateCards.length
       throw new HttpsError('failed-precondition',
         `${reasons}${guidance}`

@@ -1012,16 +1012,16 @@ async function showProductionForm(production, draft=null) {
         if (result.executionId && result.ledgerId) supplementApplied = true;
         else if (result.alreadyCovered || ['no-completion', 'no-ledger', 'supplement-rolled-back'].includes(result.skipped)) { /* 평소 저장과 동일 */ }
         else if (result.skipped === 'shortage') {
-          alert('생산은 저장됐습니다.\n' + result.message + '\n재고를 채운 뒤 메인 화면의 [다시 반영하기]로 차감해야 마감할 수 있습니다.');
+          alert('생산은 저장됐습니다.\n' + result.message + '\n재고를 채운 뒤 메인 화면에서 [다시 시도]를 눌러야 마감할 수 있습니다.');
         } else if (result.skipped === 'run-day-closed') {
-          alert('생산은 저장됐습니다.\n오늘 날짜가 이미 마감되어 원료·봉투는 차감하지 못했습니다.\n오늘 마감을 해제한 뒤 메인 화면의 [다시 반영하기]로 차감해주세요.');
+          alert('생산은 저장됐습니다.\n오늘 날짜가 이미 마감되어 원료·봉투 자동 차감을 하지 못했습니다.\n오늘 마감을 해제한 뒤 메인 화면에서 [다시 시도]를 눌러주세요.');
         } else {
           console.error('[production] supplement incomplete:', result);
-          alert('생산은 저장됐습니다.\n원료·봉투 추가 차감은 완료하지 못했습니다. 메인 화면의 [다시 반영하기]로 다시 시도해주세요.');
+          alert('생산은 저장됐습니다.\n원료·봉투 자동 차감은 하지 못했습니다.\n메인 화면에서 [다시 시도]를 눌러주세요.');
         }
       } catch (error) {
         console.error('[production] supplement failed:', error);
-        alert('생산은 저장됐습니다.\n원료·봉투 추가 차감은 완료하지 못했습니다. 메인 화면의 [다시 반영하기]로 다시 시도해주세요.');
+        alert('생산은 저장됐습니다.\n원료·봉투 자동 차감은 하지 못했습니다.\n메인 화면에서 [다시 시도]를 눌러주세요.');
       }
     } else {
       await runProductionOrderTransaction({db,date:selectedDate,command,actorUid:currentUser?.uid,prepare:async ({transaction,rows})=>{
@@ -1035,7 +1035,7 @@ async function showProductionForm(production, draft=null) {
     // 날짜 순서와 회차/차수는 위 단일 거래에서 함께 확정한다.
     if(!command.isCurrent())return;
     refreshProductionCardsView();
-    showStatus((isNew ? '저장 완료!' : '수정 완료!') + (supplementApplied ? ' 원료·봉투 추가 차감 완료' : ''));
+    showStatus((isNew ? '저장 완료!' : '수정 완료!') + (supplementApplied ? ' 원료·봉투도 자동 차감했습니다.' : ''));
     if(isNew&&document.getElementById('pf_continue')?.checked){
       return {continueWith:{date:selectedDate,recipeId,qty,direct:qtySelect.value==='custom'}};
     }

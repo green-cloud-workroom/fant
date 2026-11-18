@@ -63,18 +63,21 @@ function judgeLateProductionCards(cards, completion, ledgers, ownDay) {
   const supplements = ledger?.id ? ledgers.filter(row => row?.parentLedgerId === ledger.id) : [];
   const { missing, changed } = judgeProductionCoverage(cards, ledger, supplements);
   if (!missing.length && !changed.length) return null;
-  const day = ownDay ? '오늘 생산' : '다음 영업일 생산';
-  const subject = missing.length && changed.length
-    ? `추가된 ${day} ${missing.length}건·수량이 바뀐 ${day} ${changed.length}건`
-    : missing.length ? `추가된 ${day} ${missing.length}건` : `수량이 바뀐 ${day} ${changed.length}건`;
-  const detail = (card, kind) => `${kind}: ${card.recipeName || '생산 품목명 확인 필요'} ${card.productionUnitQty ?? ''}${card.productionUnitName || ''}`;
+  const production = ownDay ? '오늘 생산' : '생산';
+  const title = missing.length ? '자동 차감이 안 된 생산이 있습니다.' : '수량이 바뀐 생산이 있습니다.';
+  const reason = missing.length && changed.length
+    ? `불러오기 후에 추가된 ${production}과 수량이 바뀐 ${production}이 있어서, 원료·봉투 재고가 맞지 않습니다.`
+    : missing.length
+      ? `불러오기 후에 추가된 ${production}인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.`
+      : `불러오기 후에 ${ownDay ? '오늘 생산 수량' : '수량'}이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.`;
+  const detail = card => `${card.recipeName || '생산 품목명 확인 필요'} ${card.productionUnitQty ?? ''}${card.productionUnitName || ''}`;
   return {
     blocked: true,
     code: LATE_CARDS,
-    reason: ownDay ? `내일생산불러오기 이후 ${subject}의 원료·봉투가 차감되지 않았습니다`
-      : `내일생산불러오기 이후 ${subject}이 원료·봉투 차감에 반영되지 않았습니다`,
+    title,
+    reason,
     count: missing.length + changed.length,
-    details: [...missing.map(card => detail(card, '추가')), ...changed.map(card => detail(card, '변경'))],
+    details: [...missing.map(detail), ...changed.map(card => `${detail(card)} (수량 바뀜)`)],
     productionIds: [...missing, ...changed].map(card => card.id),
     ...(missing.length ? { missingProductionIds: missing.map(card => card.id) } : {}),
     ...(changed.length ? { changedProductionIds: changed.map(card => card.id) } : {}),
@@ -453,6 +456,18 @@ export const WARNING_ITEM_META = {
   4: { label: '영양제 5봉 미만', jumpMenu: 'supplement' },
 };
 
+function blockingItemLabel(id, result) {
+  if ((id === 1 || id === 9) && result.code === LATE_CARDS) {
+    if (result.changedProductionIds?.length) {
+      return result.missingProductionIds?.length
+        ? '자동 차감이 안 된 생산·수량이 바뀐 생산'
+        : '수량이 바뀐 생산';
+    }
+    return '자동 차감이 안 된 생산';
+  }
+  return BLOCKING_ITEM_META[id].label;
+}
+
 /**
  * [Phase 3a 신규]
  * 4개 차단 항목 결과를 집계해서 모달/배너용 데이터로 변환.
@@ -466,7 +481,7 @@ export const WARNING_ITEM_META = {
  * @param {Object} item7 - judgeEggOutputForProduction 결과
  * @returns {{
  *   totalBlocked: number,
- *   items: Array<{ id: number, label: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string>, missingProductionIds?: Array<string>, changedProductionIds?: Array<string>, runDate?: string }>
+ *   items: Array<{ id: number, label: string, title?: string, reason: string, count: number, jumpMenu: string, details: Array<string>, code?: string, productionIds?: Array<string>, missingProductionIds?: Array<string>, changedProductionIds?: Array<string>, runDate?: string }>
  * }}
  */
 export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLAGS) {
@@ -497,7 +512,8 @@ export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLA
     if (mergedFlags[entry.flag] && result && result.blocked) {
       items.push({
         id,
-        label: BLOCKING_ITEM_META[id].label,
+        label: blockingItemLabel(id, result),
+        ...(result.title ? { title: result.title } : {}),
         reason: result.reason || '',
         count: result.count || 0,
         details: result.details || [],

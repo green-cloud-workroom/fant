@@ -21,6 +21,29 @@ const passed = { blocked: false, reason: '', count: 0 };
 const judge = (cards, evidence = ledger, completions = [completion]) =>
   judgeTomorrowProductionLoaded(cards, completions, D, evidence ? [evidence] : []);
 
+test('D and T use exact field-facing titles, explanations and details for all late-card cases', () => {
+  for (const [cards, title, dReason, tReason, details] of [
+    [[a, b], '자동 차감이 안 된 생산이 있습니다.',
+      '불러오기 후에 추가된 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.',
+      '불러오기 후에 추가된 오늘 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.', ['품목 pB 1kg']],
+    [[card('pA', 2500)], '수량이 바뀐 생산이 있습니다.',
+      '불러오기 후에 수량이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.',
+      '불러오기 후에 오늘 생산 수량이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.', ['품목 pA 2.5kg (수량 바뀜)']],
+    [[card('pA', 2500), b], '자동 차감이 안 된 생산이 있습니다.',
+      '불러오기 후에 추가된 생산과 수량이 바뀐 생산이 있어서, 원료·봉투 재고가 맞지 않습니다.',
+      '불러오기 후에 추가된 오늘 생산과 수량이 바뀐 오늘 생산이 있어서, 원료·봉투 재고가 맞지 않습니다.', ['품목 pB 1kg', '품목 pA 2.5kg (수량 바뀜)']],
+  ]) {
+    const todayCards = cards.map(row => ({ ...row, date: D }));
+    const ownResult = judgeOwnProductionCovered(todayCards, [{ ...completion, targetProductionDate: D }], D, [ledger]);
+    for (const [result, reason, id] of [[judge(cards), dReason, 1], [ownResult, tReason, 9]]) {
+      assert.equal(result.title, title);
+      assert.equal(result.reason, reason);
+      assert.deepEqual(result.details, details);
+      assert.equal(aggregateBlockingItems({ ['item' + id]: result }).items[0].title, title);
+    }
+  }
+});
+
 test('unpairable evidence is ignored without throwing and missing cards still block', () => {
   for (const need of [null, undefined, 42, 'pA', {}, { productionId: 1 }]) {
     const evidence = { ...ledger, productionNeeds: [need] };
@@ -78,8 +101,8 @@ test('2kg load then 1kg addition carries blocking metadata and details', () => {
   assert.deepEqual(result.missingProductionIds, ['pB']);
   assert.ok(!('changedProductionIds' in result));
   assert.equal(result.runDate, D);
-  assert.deepEqual(result.details, ['추가: 품목 pB 1kg']);
-  assert.match(result.reason, /추가된 다음 영업일 생산 1건/);
+  assert.deepEqual(result.details, ['품목 pB 1kg']);
+  assert.equal(result.reason, '불러오기 후에 추가된 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.');
   assert.equal(aggregateBlockingItems({ item1: result }).items[0].code, LATE_CARDS);
   assert.deepEqual(aggregateBlockingItems({ item1: result }).items[0].productionIds, ['pB']);
 });
@@ -104,7 +127,7 @@ test('quantity change requires per-card evidence', () => {
   assert.equal(result.code, LATE_CARDS);
   assert.equal(result.count, 1);
   assert.deepEqual(result.productionIds, ['pA']);
-  assert.deepEqual(result.details, ['변경: 품목 pA 2.5kg']);
+  assert.deepEqual(result.details, ['품목 pA 2.5kg (수량 바뀜)']);
   assert.deepEqual(result.changedProductionIds, ['pA']);
   assert.ok(!('missingProductionIds' in result));
   assert.equal(result.runDate, D);
@@ -116,8 +139,8 @@ test('missing and changed are both reported, with fallback names and no unit', (
   const result = judge([card('pA', 2500), { ...b, recipeName: '', productionUnitName: '' }]);
   assert.equal(result.count, 2);
   assert.deepEqual(result.productionIds, ['pB', 'pA']);
-  assert.deepEqual(result.details, ['추가: 생산 품목명 확인 필요 1', '변경: 품목 pA 2.5kg']);
-  assert.match(result.reason, /추가된.*1건·수량이 바뀐.*1건/);
+  assert.deepEqual(result.details, ['생산 품목명 확인 필요 1', '품목 pA 2.5kg (수량 바뀜)']);
+  assert.equal(result.reason, '불러오기 후에 추가된 생산과 수량이 바뀐 생산이 있어서, 원료·봉투 재고가 맞지 않습니다.');
 });
 
 test('missing ledger and legacy ledger preserve completed behavior', () => {
@@ -161,14 +184,14 @@ test('aggregation preserves legacy keys and respects disabled flag', () => {
 test('aggregation names only late-card items 1 and 9 by missing and changed cards', () => {
   for (const id of [1, 9]) {
     for (const [ids, label] of [
-      [{ missingProductionIds: ['pB'] }, '추가된 생산 원료·봉투 미차감'],
-      [{ changedProductionIds: ['pA'] }, '수량 바뀐 생산 원료·봉투 미차감'],
-      [{ missingProductionIds: ['pB'], changedProductionIds: ['pA'] }, '추가·수량 변경 생산 원료·봉투 미차감'],
-      [{}, '추가된 생산 원료·봉투 미차감'],
-      [{ missingProductionIds: [], changedProductionIds: [] }, '추가된 생산 원료·봉투 미차감'],
+      [{ missingProductionIds: ['pB'] }, '자동 차감이 안 된 생산'],
+      [{ changedProductionIds: ['pA'] }, '수량이 바뀐 생산'],
+      [{ missingProductionIds: ['pB'], changedProductionIds: ['pA'] }, '자동 차감이 안 된 생산·수량이 바뀐 생산'],
+      [{}, '자동 차감이 안 된 생산'],
+      [{ missingProductionIds: [], changedProductionIds: [] }, '자동 차감이 안 된 생산'],
     ]) {
       const result = { blocked: true, code: LATE_CARDS, reason: '차감 확인', count: 2,
-        details: ['추가: pB', '변경: pA'], productionIds: ['pB', 'pA'], runDate: D, ...ids };
+        details: ['pB', 'pA (수량 바뀜)'], productionIds: ['pB', 'pA'], runDate: D, ...ids };
       const { blocked, ...metadata } = result;
       assert.deepEqual(aggregateBlockingItems({ [`item${id}`]: result }).items, [
         { id, label, jumpMenu: 'main', ...metadata },
@@ -249,11 +272,11 @@ test('both judgments carry missing and changed IDs only when present, plus runDa
     assert.deepEqual(result.productionIds, ['pB', 'pA']);
   }
   const missing = own([a, b]);
-  assert.equal(missing.reason, '내일생산불러오기 이후 추가된 오늘 생산 1건의 원료·봉투가 차감되지 않았습니다');
-  assert.deepEqual(missing.details, ['추가: 품목 pB 1kg']);
+  assert.equal(missing.reason, '불러오기 후에 추가된 오늘 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.');
+  assert.deepEqual(missing.details, ['품목 pB 1kg']);
   assert.ok(!('changedProductionIds' in missing));
   const changed = own([card('pA', 2500)]);
-  assert.match(changed.reason, /수량이 바뀐 오늘 생산 1건/);
+  assert.equal(changed.reason, '불러오기 후에 오늘 생산 수량이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.');
   assert.ok(!('missingProductionIds' in changed));
   assert.equal(own([a, b], [{ ...completion, runDate: '', id: D, targetProductionDate: T }]).runDate, D);
 });
@@ -279,7 +302,7 @@ test('item9 uses the existing flag, appends last, and preserves optional metadat
   const item9 = own([card('pA', 2500), b]);
   const aggregated = aggregateBlockingItems({ item1: judge([a, b]), item9 });
   assert.deepEqual(aggregated.items.map(row => row.id), [1, 9]);
-  assert.equal(aggregated.items[1].label, '추가·수량 변경 생산 원료·봉투 미차감');
+  assert.equal(aggregated.items[1].label, '자동 차감이 안 된 생산·수량이 바뀐 생산');
   for (const key of ['code', 'productionIds', 'missingProductionIds', 'changedProductionIds', 'runDate']) {
     assert.deepEqual(aggregated.items[1][key], item9[key]);
   }

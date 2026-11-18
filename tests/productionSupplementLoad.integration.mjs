@@ -212,7 +212,7 @@ try {
   assert.equal(meatLog.length, 1);
   assert.equal(meatLog[0].date, X);
   assert.equal(meatLog[0].delta, -1000);
-  assert.equal(meatLog[0].reason, '추가 생산 보충 차감');
+  assert.equal(meatLog[0].reason, '추가 생산 자동 차감');
   assert.equal(meatLog[0].executionId, result.executionId);
   assert.equal(supplemental.items[0].sourceLogId, meatLog[0].id);
   assert.equal(supplemental.items[0].sourceCollection, 'meatLogs');
@@ -260,7 +260,7 @@ try {
   const shortage = await assertNoWrites(() => supplement(), { skipped: 'shortage' });
   assert.match(shortage.message, /필요량: 1\.0kg/);
   assert.match(shortage.message, /현재 합계: 0\.5kg/);
-  assert.ok(shortage.message.includes('추가한 생산의 원료·봉투를 차감하지 못했습니다.'));
+  assert.ok(shortage.message.includes('원료·봉투 자동 차감을 하지 못했습니다.'));
   assert.equal(await remaining(), 500);
   assert.equal((await ledgers()).length, 0);
   assert.notEqual((await read('productions/pB')).lockedByCompletion, true);
@@ -437,7 +437,7 @@ try {
   assert.equal(bagLogs.length, 1);
   assert.equal(bagLogs[0].date, X);
   assert.equal(bagLogs[0].qty, -20);
-  assert.equal(bagLogs[0].note, '추가 생산 보충 자동차감');
+  assert.equal(bagLogs[0].note, '추가 생산 자동 차감');
   assert.equal(bagLogs[0].ledgerId, bagSupplement.ledgerId);
   const bagLedger = await read(`stockLedger/${bagSupplement.ledgerId}`);
   assert.equal(bagLedger.productionNeeds[0].bagQty, 20);

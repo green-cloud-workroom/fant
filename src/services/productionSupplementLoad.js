@@ -31,8 +31,8 @@ export async function runProductionSupplement({ db, productionId, today, staffNa
   for (let attempt = 0; ; attempt++) {
     const result = await atomicProductionSupplement({ db, productionId, runDate, today, stockIds, assertCurrent,
       build: args => stageProductionDeduction({ ...args, db, today, staffName,
-        reason: '추가 생산 보충 차감', note: '추가 생산 보충 자동차감',
-        shortageSuffix: '추가한 생산의 원료·봉투를 차감하지 못했습니다.',
+        reason: '추가 생산 자동 차감', note: '추가 생산 자동 차감',
+        shortageSuffix: '원료·봉투 자동 차감을 하지 못했습니다.',
         recordMeatLog: entry => recordMeatLog({ ...entry, uid }, { writer: args.writer }),
         recordActivity: entry => recordActivity({ ...entry, uid }, { writer: args.writer }),
       }),

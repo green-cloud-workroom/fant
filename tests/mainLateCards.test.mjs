@@ -1,12 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { environment } from './helpers/modules.mjs';
 
 const TODAY = '2026-09-14';
 const PAST = '2026-09-11';
 const plain = value => JSON.parse(JSON.stringify(value));
+
+test('src contains no retired late-card prefixes or retry label', async () => {
+  async function inspect(directory) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) await inspect(path);
+      else assert.doesNotMatch(await readFile(path, 'utf8'), /추가:|변경:|다시 반영하기/, path);
+    }
+  }
+  await inspect(resolve('src'));
+});
 
 async function setup(role = 'office') {
   const e = await environment({ instrument: {
@@ -199,7 +210,7 @@ test('recovery stops when overdue date changes during reload', async () => {
   assert.equal(e.control.blockers.length, 0);
   assert.equal(e.control.deductions.length, 0);
   assert.equal(e.alerts.length, 1);
-  assert.equal(e.alerts[0], '남은 차감은 복원됐습니다. 화면 기준 날짜가 바뀌어 불러오기를 이어가지 못했습니다. 메인에서 다시 진행해주세요.');
+  assert.equal(e.alerts[0], '남아 있던 차감은 재고로 되돌렸습니다.\n그 사이 처리할 날짜가 바뀌어 불러오기를 하지 못했습니다. 메인에서 다시 해주세요.');
 });
 
 test('recovery errors stop before blockers and closed-day errors use existing guidance', async () => {
@@ -229,11 +240,12 @@ test('both blocker renderers escape late-card lines and preserve the ordinary ca
   const e = await setup();
   for (const html of [e.page.renderBlockerArea(), e.page.renderQuickInfo(false)]) {
     assert.equal((html.match(/alert-card-stack/g) || []).length, 1);
-    assert.match(html, /&lt;누락 &amp; 변경&gt;/);
-    assert.match(html, /<div>&lt;img onerror=alert\(1\)&gt;<\/div>/);
-    assert.match(html, /<div>A &amp; B<\/div>/);
+    assert.match(html, /<span class="alert-card-label">⛔ &lt;누락 &amp; 변경&gt;<\/span>/);
+    assert.doesNotMatch(html, /<strong>|<div>&lt;누락 &amp; 변경&gt;<\/div>/);
+    assert.match(html, /<div>· &lt;img onerror=alert\(1\)&gt;<\/div>/);
+    assert.match(html, /<div>· A &amp; B<\/div>/);
     assert.doesNotMatch(html, /<img/);
-    assert.match(html, /data-supplement-ids="pB">다시 반영하기 →/);
+    assert.match(html, /data-supplement-ids="pB">다시 시도 →/);
     assert.match(html, /수량이 바뀐 생산은/);
     assert.ok(html.includes(`
       <div class="alert-card alert-card-blocker">
@@ -248,13 +260,13 @@ test('both blocker renderers escape late-card lines and preserve the ordinary ca
 test('both blocker renderers stack late cards in order and preserve button attributes', async () => {
   for (const id of [1, 9]) {
     for (const [missingProductionIds, changedProductionIds, details] of [
-      [['pB'], [], ['추가: 품목 B']],
-      [[], ['pA'], ['변경: 품목 A']],
-      [['pB'], ['pA'], ['추가: 품목 B', '변경: 품목 A']],
+      [['pB'], [], ['품목 B']],
+      [[], ['pA'], ['품목 A (수량 바뀜)']],
+      [['pB'], ['pA'], ['품목 B', '품목 A (수량 바뀜)']],
     ]) {
       const e = await setup();
       e.page.configureLateCards({ productions: [], blocking: { date: TODAY, items: [
-        { id, code: 'late-cards', jumpMenu: 'main', reason: '차감 사유',
+        { id, code: 'late-cards', jumpMenu: 'main', title: '차감 제목', reason: '차감 사유',
           missingProductionIds, changedProductionIds, details, runDate: PAST },
         { id: 2, jumpMenu: 'egg', reason: '일반 차단' },
       ] } });
@@ -265,8 +277,8 @@ test('both blocker renderers stack late cards in order and preserve button attri
         assert.equal((html.match(/alert-card-stack/g) || []).length, 1);
         const card = cards[0];
         lateCards.push(card);
-        const order = ['<span class="alert-card-label">⛔ 차감 사유</span>',
-          ...details.map(detail => `<div>${detail}</div>`)];
+        const order = ['<span class="alert-card-label"><strong>⛔ 차감 제목</strong></span>', '<div>차감 사유</div>',
+          ...details.map(detail => `<div>· ${detail}</div>`)];
         if (changedProductionIds.length) order.push('<div>수량이 바뀐 생산은');
         else assert.doesNotMatch(card, /수량이 바뀐 생산은/);
         order.push('<button class="alert-card-jump"');
@@ -277,8 +289,8 @@ test('both blocker renderers stack late cards in order and preserve button attri
           previous = index;
         }
         const action = missingProductionIds.length
-          ? 'data-supplement-ids="pB">다시 반영하기 →'
-          : 'data-refresh-date="2026-09-11">새로고침으로 다시 차감 →';
+          ? 'data-supplement-ids="pB">다시 시도 →'
+          : 'data-refresh-date="2026-09-11">전체 다시 차감 →';
         assert.ok(card.includes(`<button class="alert-card-jump" data-jump="main" data-blocker="${id}" data-date="2026-09-14" ${action}</button>`));
         assert.equal((card.match(/<button /g) || []).length, 1);
         assert.doesNotMatch(card, missingProductionIds.length ? /data-refresh-date/ : /data-supplement-ids/);
@@ -324,7 +336,7 @@ test('retroactive refresh uses only past completion and both past cards', async 
   assert.deepEqual(plain(rollback.productionIds), ['pA', 'pB']);
   assert.equal(e.control.blockers[0].date, PAST);
   assert.deepEqual(plain(e.control.blockers[0].cards).map(p => p.id), ['pA', 'pB']);
-  assert.match(e.control.confirms[0].message, /^2026-09-11 실행분입니다\.\n/);
+  assert.match(e.control.confirms[0].message, /^2026-09-11에 불러온 생산입니다\.\n/);
   assert.match(e.control.modals[0], /다음 영업일\(2026-09-14\)/);
   await e.control.callback();
   assert.equal(e.control.deductions[0].date, PAST);
@@ -340,7 +352,7 @@ test('retroactive rollback renders once before blockers and the re-deduction mod
     ['rollback', 'load', 'render', 'blockers', 'modal']);
   assert.equal(e.control.renders, 1);
   assert.equal(e.control.deductions.length, 0); // Cancel/close leaves the restored view.
-  assert.ok(e.control.modals[0].includes('취소하면 차감이 복원된 상태로 남습니다. 이후 [내일생산불러오기 (2026-09-11 소급)]로 다시 차감해야 마감할 수 있습니다.'));
+  assert.ok(e.control.modals[0].includes('여기서 취소하면 원료·봉투가 재고로 되돌아간 상태로 남습니다. [내일생산불러오기 (2026-09-11 소급)]를 다시 해야 마감할 수 있습니다.'));
   assert.match(e.control.modals[0], /취소 \(마감 안 된 상태로 유지\)/);
 });
 
@@ -348,7 +360,7 @@ test('today modal explains cancellation while preserving its existing render cou
   const e = await setup();
   await e.page.handleRefreshCompletion();
   assert.equal(e.control.renders, 0);
-  assert.ok(e.control.modals[0].includes('취소하면 차감이 복원된 상태로 남습니다. 이후 [내일생산불러오기]로 다시 차감해야 마감할 수 있습니다.'));
+  assert.ok(e.control.modals[0].includes('여기서 취소하면 원료·봉투가 재고로 되돌아간 상태로 남습니다. [내일생산불러오기]를 다시 해야 마감할 수 있습니다.'));
 });
 
 test('both main layout and refreshed log panels bind refresh dates before ordinary jumps (source check)', async () => {
@@ -369,7 +381,7 @@ test('a different overdue date stops before rollback or dialogs', async () => {
   await e.page.handleRefreshCompletion('2026-09-10');
   assert.equal(e.control.rollbacks.length, 0);
   assert.equal(e.control.confirms.length, 0);
-  assert.match(e.alerts[0], /이 날짜는 메인의 처리 필요 날짜가 아닙니다/);
+  assert.match(e.alerts[0], /이 날짜는 지금 처리할 날짜가 아닙니다/);
 });
 
 test('changed overdue date after rollback stops re-deduction', async () => {
@@ -380,7 +392,7 @@ test('changed overdue date after rollback stops re-deduction', async () => {
   assert.equal(e.control.deductions.length, 0);
   assert.equal(e.control.callback, null);
   assert.equal(e.control.renders, 1);
-  assert.match(e.alerts[0], /차감 복원은 완료됐습니다/);
+  assert.match(e.alerts[0], /원료·봉투는 재고로 되돌렸습니다/);
 });
 
 test('staff confirmation reselects the latest cards', async () => {
@@ -400,7 +412,7 @@ test('changed overdue date at staff confirmation stops re-deduction', async () =
   await e.control.callback();
   assert.equal(e.control.deductions.length, 0);
   assert.equal(e.control.activities.length, 0);
-  assert.match(e.alerts[0], /차감 복원은 완료됐습니다/);
+  assert.match(e.alerts[0], /원료·봉투는 재고로 되돌렸습니다/);
 });
 
 test('production role receives the request guidance without mutations', async () => {
@@ -409,7 +421,7 @@ test('production role receives the request guidance without mutations', async ()
   assert.equal(e.control.rollbacks.length, 0);
   assert.equal(e.control.deductions.length, 0);
   assert.equal(e.control.confirms.length, 0);
-  assert.equal(e.alerts[0], '새로고침은 대표/사무실 계정만 가능합니다.\n대표/사무실 계정에 다시 반영을 요청해주세요.');
+  assert.equal(e.alerts[0], '새로고침은 대표/사무실 계정만 가능합니다.\n대표/사무실 계정에 [전체 다시 차감]을 요청해주세요.');
 });
 
 test('closed past execution day keeps the existing release guidance', async () => {
@@ -434,7 +446,7 @@ test('missing IDs are escaped; changed-only item9 refreshes its run date', async
     date: TODAY, items: [{ id: 9, code: 'late-cards', changedProductionIds: ['pA'], runDate: PAST, reason: '변경' }],
   } });
   for (const html of [e.page.renderBlockerArea(), e.page.renderQuickInfo(false)]) {
-    assert.match(html, /data-refresh-date="2026-09-11">새로고침으로 다시 차감 →/);
+    assert.match(html, /data-refresh-date="2026-09-11">전체 다시 차감 →/);
     assert.doesNotMatch(html, /data-supplement-ids/);
   }
 });
@@ -455,15 +467,15 @@ test('production role retries missing cards sequentially without rolling back', 
   assert.equal(e.control.loads, 2); // preparation and final reload
   assert.equal(e.control.renders, 1);
   assert.equal(e.alerts.length, 1);
-  assert.match(e.alerts[0], /완료 2건, 이미 반영 0건/);
+  assert.match(e.alerts[0], /완료 2건, 이미 차감됨 0건/);
 });
 
 for (const [outcome, message] of [
-  [{ alreadyCovered: true }, /완료 0건, 이미 반영 1건/],
+  [{ alreadyCovered: true }, /완료 0건, 이미 차감됨 1건/],
   [{ skipped: 'shortage', message: '검증닭 재고 부족' }, /검증닭 재고 부족/],
-  [{ skipped: 'run-day-closed' }, /오늘 날짜가 마감되어.*오늘 마감을 해제/],
+  [{ skipped: 'run-day-closed' }, /오늘 날짜가 이미 마감되어 자동 차감을 하지 못했습니다\. 오늘 마감을 해제/],
   [{ skipped: 'no-completion' }, /불러오기가 취소된 상태입니다.*내일생산불러오기/],
-  [{ skipped: 'no-ledger' }, /차감하지 못했습니다. 다시 시도해주세요/],
+  [{ skipped: 'no-ledger' }, /자동 차감을 하지 못했습니다\. 잠시 뒤 \[다시 시도\]를 눌러주세요/],
   [new Error('보충 실패 검증'), /보충 실패 검증/],
 ]) {
   test(`supplement outcome guidance and final reload: ${String(message)}`, async () => {
@@ -492,7 +504,7 @@ test('retry catches each card failure, rejects reentry and clears its guard', as
   await pending;
   assert.deepEqual(e.control.supplements.map(row => row.productionId), ['pB', 'todayCard']);
   assert.match(e.alerts[0], /카드 실패/);
-  assert.match(e.alerts[0], /이미 반영 1건/);
+  assert.match(e.alerts[0], /이미 차감됨 1건/);
   await e.page.handleSupplementRetry(['todayCard']);
   assert.equal(e.control.supplements.length, 3);
 });
@@ -504,7 +516,7 @@ test('retry refresh failure keeps the established refresh guidance', async () =>
   await e.page.handleSupplementRetry(['pB']);
   assert.equal(e.control.supplements.length, 1);
   assert.equal(e.alerts.length, 2);
-  assert.equal(e.alerts[0], '원료·봉투 추가 차감 완료 1건, 이미 반영 0건');
+  assert.equal(e.alerts[0], '자동 차감 완료 1건, 이미 차감됨 0건');
   assert.match(e.alerts.at(-1), /화면을 최신 상태로 갱신하지 못했습니다/);
 });
 

@@ -202,7 +202,9 @@ try {
   expectLate(await blocking(), 'pB', '검증 B');
   await rejectedClose('I25LateRejected20261023', message => {
     assert.ok(message.includes('검증 B'));
-    assert.ok(message.includes('다시 반영하기'));
+    assert.ok(message.includes('다시 시도'));
+    assert.ok(message.includes('자동 차감이 안 된 생산이 있습니다 (다음 생산: 검증 B 1kg)'));
+    assert.ok(!message.includes('있습니다. ('));
   });
   assert.equal((await read('meatStocks/lot')).remaining, 3000);
   const parentBefore = await read(`stockLedger/${firstLoaded.ledgerId}`);
@@ -235,7 +237,7 @@ try {
   await addB();
   expectLate(await blocking(T), 'pB', '검증 B', 9);
   await rejectedClose('I25OwnDayLateRejected', message => {
-    assert.ok(message.includes('오늘 생산'));
+    assert.ok(message.includes('자동 차감이 안 된 생산이 있습니다 (오늘 생산: '));
     assert.ok(message.includes('검증 B'));
   }, T);
   assert.ok((await supplement()).ledgerId);
@@ -259,7 +261,8 @@ try {
   for (const date of [D, T]) {
     expectLate(await blocking(date), 'pB', '검증 B', date === D ? 1 : 9);
     await rejectedClose(`I25ShortageRejected${date.replaceAll('-', '')}`, message => {
-      assert.ok(message.includes('검증 B') && message.includes('다시 반영하기'));
+      assert.ok(message.includes('검증 B') && message.includes('다시 시도'));
+      assert.ok(message.includes(date === D ? '다음 생산: ' : '오늘 생산: '));
     }, date);
   }
   await patch('meatStocks/lot', { remaining: 3000 });
@@ -306,15 +309,24 @@ try {
   await patch(changedPath, { productionNeeds: changedLedger.productionNeeds });
   await rejectedClose('I25ChangedRejected20261023', message => {
     assert.ok(message.includes('수량이 바뀐'));
-    assert.ok(message.includes('[새로고침](대표·사무실)으로 전체 다시 차감'));
-    assert.ok(!message.includes('다시 반영하기'));
+    assert.ok(message.includes('다음 생산: '));
+    assert.ok(message.includes('대표·사무실 계정이 메인에서 [전체 다시 차감]'));
+    assert.ok(!message.includes('다시 시도'));
   });
   await rejectedClose('I25ChangedOwnDayRejected', message => {
-    assert.ok(message.includes('오늘 생산') && message.includes('수량이 바뀐'));
-    assert.ok(message.includes('[새로고침](대표·사무실)으로 전체 다시 차감'));
-    assert.ok(!message.includes('다시 반영하기'));
+    assert.ok(message.includes('수량이 바뀐 생산이 있습니다 (오늘 생산: ') && message.includes('(수량 바뀜)'));
+    assert.ok(message.includes('대표·사무실 계정이 메인에서 [전체 다시 차감]'));
+    assert.ok(!message.includes('다시 시도'));
   }, T);
   checks.push('changed consumption rejected on D and T against ledger evidence');
+
+  await addB();
+  for (const date of [D, T]) {
+    await rejectedClose(`I25MixedRejected${date.replaceAll('-', '')}`, message => {
+      assert.ok(message.includes(date === D ? '다음 생산: ' : '오늘 생산: '));
+      assert.ok(message.includes('. 추가된 생산은 메인에서 [다시 시도]를 누르고, 수량이 바뀐 생산은 대표·사무실 계정이 [전체 다시 차감]을 한 뒤 마감해주세요.'));
+    }, date);
+  }
 
   // 6. Old ledgers deliberately retain completion-only behavior.
   await reset();
@@ -410,7 +422,7 @@ try {
       race.dClosed++;
     } else {
       assert.equal(closingResult.reason.code, 'failed-precondition');
-      assert.ok(closingResult.reason.message.includes('다시 반영하기'));
+      assert.ok(closingResult.reason.message.includes('다시 시도'));
       assert.equal(isClosed, false);
       race.dRejected++;
     }
@@ -447,9 +459,9 @@ try {
       race.tClosed++;
     } else {
       assert.equal(closingResult.reason.code, 'failed-precondition');
-      assert.ok(closingResult.reason.message.includes('오늘 생산'));
+      assert.ok(closingResult.reason.message.includes('자동 차감이 안 된 생산이 있습니다 (오늘 생산: '));
       assert.ok(closingResult.reason.message.includes('검증 B'));
-      assert.ok(closingResult.reason.message.includes('다시 반영하기'));
+      assert.ok(closingResult.reason.message.includes('다시 시도'));
       assert.equal((await adminDb.doc(`closings/${T}`).get()).exists, false);
       const retry = await supplement();
       assert.ok(retry.ledgerId || retry.alreadyCovered, JSON.stringify(retry));
