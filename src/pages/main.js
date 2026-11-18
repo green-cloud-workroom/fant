@@ -17,7 +17,7 @@ import { createAutoLogCoordinator } from '../services/autoLogCoordinator.js';
 import { loadSummary,summaryEnabled,summaryStillCurrent } from '../services/mainViewSource.js';
 import { openAction, fingerprint } from '../services/actionGateway.js';
 import { saveProductReceipt } from '../services/productReceipt.js';
-import { saveFirstFreezeDryReceipt } from '../services/freezeDryReceipt.js';
+import { saveFirstFreezeDryReceipt, adjustFreezeDryReceipt } from '../services/freezeDryReceipt.js';
 import { newProductionWriteToken } from '../utils/productionWriteToken.js';
 import { sessionStore } from '../state/sessionStore.js';
 import { createDisplayScope, displayPool } from '../state/displayReads.js';
@@ -2407,17 +2407,6 @@ async function openFreezeDryReceiptModal(productionId) {
 }
 
 async function adjustExistingFreezeDryReceipt({ p, productName, qty, staffName, isTender }) {
-  const lotCollection = isTender ? 'frozenPanLots' : 'breadPanLots';
-  const logCollection = isTender ? 'frozenPanLogs' : 'breadPanLogs';
-  const lotRef = doc(db, lotCollection, p.receivedLotId);
-  const lotSnap = await getDoc(lotRef);
-  if (!lotSnap.exists()) {
-    alert('원본 입고 건을 찾을 수 없습니다. 빵판/동결판 수동 조정을 이용해주세요.');
-    return false;
-  }
-
-  const lot = lotSnap.data();
-  const before = Number(lot.remaining || 0);
   const previousQty = Number(p.receivedFreezeQty || 0);
   const delta = isTender ? qty - previousQty : round2(qty - previousQty);
   if (delta === 0) {
@@ -2425,60 +2414,27 @@ async function adjustExistingFreezeDryReceipt({ p, productName, qty, staffName, 
     return false;
   }
 
-  const after = isTender ? before + delta : round2(before + delta);
-  if (after < 0) {
-    const usedQty = round2(Number(lot.initialQty || 0) - before);
-    alert(`이미 ${usedQty}개가 사용되어 ${qty}${isTender ? '동결판' : '빵판'}으로 줄일 수 없습니다.`);
+  try {
+    await adjustFreezeDryReceipt({
+      db, productionId: p.id, date: p.date, lotId: p.receivedLotId,
+      isTender, qty, expectedPreviousQty: previousQty, productName, staffName,
+      today: getToday(), mutationToken: newProductionWriteToken(),
+    });
+    return true;
+  } catch (err) {
+    if (err.code === 'freezeDryReceipt/lot-missing') {
+      alert('원본 입고 건을 찾을 수 없습니다. 빵판/동결판 수동 조정을 이용해주세요.');
+    } else if (err.code === 'freezeDryReceipt/no-change') {
+      alert('변경된 수량이 없습니다.');
+    } else if (err.code === 'freezeDryReceipt/insufficient-remaining') {
+      alert(`이미 ${err.usedQty}개가 사용되어 ${qty}${isTender ? '동결판' : '빵판'}으로 줄일 수 없습니다.`);
+    } else if (err.code === 'freezeDryReceipt/changed-elsewhere') {
+      alert(err.message);
+    } else {
+      throw err;
+    }
     return false;
   }
-
-  const now = new Date();
-  const batch = writeBatch(db);
-  const logRef = doc(collection(db, logCollection));
-  const nextInitialQty = isTender
-    ? Number(lot.initialQty || 0) + delta
-    : round2(Number(lot.initialQty || 0) + delta);
-
-  batch.update(lotRef, {
-    initialQty: nextInitialQty,
-    remaining: after,
-    closed: isTender ? after <= 0 : after <= 0.005,
-    updatedAt: now,
-  });
-
-  const logPayload = {
-    type: 'adjust',
-    date: getToday(),
-    productName: lot.productName || productName,
-    qty: delta,
-    before,
-    after,
-    lotId: p.receivedLotId,
-    staffName,
-    uid: null,
-    note: null,
-    reason: '제품입고 수정',
-    batchId: null,
-    ledgerId: null,
-    timestamp: now,
-  };
-  if (!isTender) {
-    logPayload.lotDate = lot.date;
-    logPayload.expectedFrozenQty = null;
-    logPayload.actualFrozenQty = null;
-    logPayload.diff = null;
-  }
-  batch.set(logRef, logPayload);
-
-  batch.update(doc(db, 'productions', p.id), {
-    receivedFreezeQty: qty,
-    mutationToken: newProductionWriteToken(),
-    receivedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  await batch.commit();
-  return true;
 }
 
 async function saveBreadPanFreezeDryReceipt({ p, productName, qty, staffName }) {
