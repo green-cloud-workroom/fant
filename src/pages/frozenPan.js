@@ -1387,8 +1387,7 @@ async function confirmOrder(row, lots, staff) {
 
 async function cancelOrder(row, lots, staff, reason) {
  return runPageCommand(frozenPanResource,async command=>{
-  const {getDoc,writeBatch}=commandWrites(command);
-  const batch = writeBatch(db);
+  const {getDoc}=commandWrites(command);
 
   // [권한 매트릭스] production은 발주 취소 불가
   if (currentUserRole !== 'admin' && currentUserRole !== 'office') {
@@ -1404,12 +1403,13 @@ async function cancelOrder(row, lots, staff, reason) {
     alert('이미 취소됐거나 변경된 발주입니다. 최신 자료를 확인해주세요.'); return;
   }
 
+  const restorations = [];
+  let ledgerItems = [];
   // ledger 기반 정확 복원
   if (row.ledgerId) {
     const ledgerSnap = await getDoc(doc(db, 'stockLedger', row.ledgerId));
     if (ledgerSnap.exists() && ledgerSnap.data().status === 'active') {
-      const ledgerItems = ledgerSnap.data().items || [];
-      const restorations = [];
+      ledgerItems = ledgerSnap.data().items || [];
       for (const item of ledgerItems) {
         const ref = doc(db, item.collection, item.docId);
         const snap = await getDoc(ref);
@@ -1425,65 +1425,96 @@ async function cancelOrder(row, lots, staff, reason) {
           + changed.map(r => `${r.item.label || '동결판'}: 현재 ${r.current} → 복원 후 ${r.after}`).join('\n'),
         confirmText: '재고 복원 후 취소', danger: true,
       })) return;
-      for (const r of restorations) batch.update(r.ref, {
-        [r.item.field]: r.after, closed:r.after <= 0, updatedAt:new Date(),
-      });
-      batch.update(doc(db, 'stockLedger', row.ledgerId), {
-        status: 'rolledBack',
-        rolledBackAt: new Date(),
-      });
     } else {
       throw new Error('이미 복원됐거나 유효하지 않은 발주 원장입니다. 최신 자료를 확인해주세요.');
     }
-  } else {
-    // fallback: ledger 없는 기존 데이터 — 옛 분배 로직 (lot capacity 무시) 그대로 사용
-    const items = row.items || [];
-    for (const item of items) {
-      const productLots = lots
-        .filter(l => l.productName === item.productName && l.sourceRowId)
-        .sort((a, b) => b.date.localeCompare(a.date));
-
-      let toRestore = item.orderPanQty;
-      for (const lot of productLots) {
-        if (toRestore <= 0) break;
-        const restore = Math.min(item.orderPanQty, toRestore);
-        batch.update(doc(db, 'frozenPanLots', lot.id), {
-          remaining: lot.remaining + restore,
-          closed: false,
-          updatedAt: new Date(),
-        });
-        toRestore -= restore;
-      }
-    }
   }
 
-  // [묶음 5B] cancelStaff 필드 추가 — 누가 발주 취소했는지 frozenPanStock에 영구 저장
-  batch.update(doc(db, 'frozenPanStock', row.id), {
-    status: 'pending',
-    cancelReason: reason,
-    cancelStaff: staff,
-    cancelledAt: new Date(),
-    updatedAt: new Date(),
+  const activityRef = doc(collection(db, 'activityLogs'));
+  await commandWrites(command).runTransaction(db, async tx => {
+    const orderRef = doc(db, 'frozenPanStock', row.id);
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists() || orderSnap.data().status !== 'confirmed') {
+      throw new Error('이미 취소됐거나 변경된 발주입니다. 최신 자료를 확인해주세요.');
+    }
+    const changedMessage = '취소를 확인하는 사이 재고가 다시 변경되었습니다. 최신 자료를 확인한 뒤 다시 시도해주세요.';
+    if (row.ledgerId) {
+      const ledgerRef = doc(db, 'stockLedger', row.ledgerId);
+      const ledgerSnap = await tx.get(ledgerRef);
+      if (!ledgerSnap.exists() || ledgerSnap.data().status !== 'active') {
+        throw new Error('이미 복원됐거나 유효하지 않은 발주 원장입니다. 최신 자료를 확인해주세요.');
+      }
+      const currentItems = ledgerSnap.data().items || [];
+      if (currentItems.length !== ledgerItems.length || currentItems.some((item, index) => {
+        const original = ledgerItems[index];
+        return item.collection !== original.collection || item.docId !== original.docId
+          || item.field !== original.field || item.delta !== original.delta;
+      })) throw new Error(changedMessage);
+      for (const r of restorations) {
+        const snap = await tx.get(r.ref);
+        if (!snap.exists() || Number(snap.data()[r.item.field]) !== r.current) {
+          throw new Error(changedMessage);
+        }
+      }
+      for (const r of restorations) tx.update(r.ref, {
+        [r.item.field]: r.after, closed:r.after <= 0, updatedAt:new Date(),
+      });
+      tx.update(ledgerRef, {status:'rolledBack', rolledBackAt:new Date()});
+    } else {
+      // fallback: ledger 없는 기존 데이터 — 옛 분배 로직 (lot capacity 무시) 그대로 사용
+      const legacyRestorations = new Map();
+      const items = row.items || [];
+      for (const item of items) {
+        const productLots = lots
+          .filter(l => l.productName === item.productName && l.sourceRowId)
+          .sort((a, b) => b.date.localeCompare(a.date));
+
+        let toRestore = item.orderPanQty;
+        for (const lot of productLots) {
+          if (toRestore <= 0) break;
+          const restore = Math.min(item.orderPanQty, toRestore);
+          // 기존 batch의 동일 문서 마지막 update 값을 보존한다.
+          legacyRestorations.set(lot.id, {ref:doc(db, 'frozenPanLots', lot.id), lot, restore});
+          toRestore -= restore;
+        }
+      }
+      for (const {ref, lot} of legacyRestorations.values()) {
+        const snap = await tx.get(ref);
+        if (!snap.exists() || Number(snap.data().remaining) !== lot.remaining) {
+          throw new Error(changedMessage);
+        }
+      }
+      for (const {ref, lot, restore} of legacyRestorations.values()) tx.update(ref, {
+        remaining: lot.remaining + restore, closed:false, updatedAt:new Date(),
+      });
+    }
+
+    // [묶음 5B] cancelStaff 필드 추가 — 누가 발주 취소했는지 frozenPanStock에 영구 저장
+    tx.update(orderRef, {
+      status: 'pending',
+      cancelReason: reason,
+      cancelStaff: staff,
+      cancelledAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    // [묶음 5B] 사무 로그 발행 — 동결판 발주 취소 (표준 recordActivity 통일)
+    const items = row.items || [];
+    const itemsLabel = items.map(it => `${it.productName} ${it.orderPanQty}판`).join(', ');
+    await recordActivity({
+      action: 'frozenPan',
+      subAction: 'orderCancel',
+      date: row.date || getToday(),
+      staff,
+      message: `동결판 발주 취소 — ${itemsLabel} / 사유: ${reason} / 담당: ${staff}`,
+      details: {
+        frozenPanStockId: row.id,
+        orderDate: row.date || null,
+        items,
+        reason,
+      },
+    }, {batch:tx, ref:activityRef});
   });
-
-  // [묶음 5B] 사무 로그 발행 — 동결판 발주 취소 (표준 recordActivity 통일)
-  const items = row.items || [];
-  const itemsLabel = items.map(it => `${it.productName} ${it.orderPanQty}판`).join(', ');
-  await recordActivity({
-    action: 'frozenPan',
-    subAction: 'orderCancel',
-    date: row.date || getToday(),
-    staff,
-    message: `동결판 발주 취소 — ${itemsLabel} / 사유: ${reason} / 담당: ${staff}`,
-    details: {
-      frozenPanStockId: row.id,
-      orderDate: row.date || null,
-      items,
-      reason,
-    },
-  }, {batch});
-
-  await batch.commit();
 
   if(!command.isCurrent())return;
   await refreshFrozenPanLayout();
