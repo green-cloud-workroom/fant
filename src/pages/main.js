@@ -18,6 +18,7 @@ import { createAutoLogCoordinator } from '../services/autoLogCoordinator.js';
 import { loadSummary,summaryEnabled,summaryStillCurrent } from '../services/mainViewSource.js';
 import { openAction, fingerprint } from '../services/actionGateway.js';
 import { saveProductReceipt } from '../services/productReceipt.js';
+import { saveFirstFreezeDryReceipt } from '../services/freezeDryReceipt.js';
 import { newProductionWriteToken } from '../utils/productionWriteToken.js';
 import { sessionStore } from '../state/sessionStore.js';
 import { createDisplayScope, displayPool } from '../state/displayReads.js';
@@ -2533,125 +2534,17 @@ async function adjustExistingFreezeDryReceipt({ p, productName, qty, staffName, 
 }
 
 async function saveBreadPanFreezeDryReceipt({ p, productName, qty, staffName }) {
-  const now = new Date();
-  const batch = writeBatch(db);
-  const lotRef = doc(collection(db, 'breadPanLots'));
-  const logRef = doc(collection(db, 'breadPanLogs'));
-
-  batch.set(lotRef, {
-    productName,
-    date: p.date,
-    staffName,
-    initialQty: qty,
-    remaining: qty,
-    closed: false,
-    note: null,
-    createdAt: now,
-    updatedAt: now,
+  return saveFirstFreezeDryReceipt({
+    db, productionId: p.id, date: p.date, productName, qty, staffName,
+    isTender: false, mutationToken: newProductionWriteToken(),
   });
-
-  batch.set(logRef, {
-    type: 'incoming',
-    date: p.date,
-    productName,
-    qty,
-    before: 0,
-    after: qty,
-    lotId: lotRef.id,
-    lotDate: p.date,
-    expectedFrozenQty: null,
-    actualFrozenQty: null,
-    diff: null,
-    staffName,
-    uid: null,
-    note: null,
-    reason: null,
-    batchId: null,
-    ledgerId: null,
-    timestamp: now,
-  });
-
-  batch.update(doc(db, 'productions', p.id), {
-    received: true,
-    receivedFreezeType: 'breadPan',
-    mutationToken: newProductionWriteToken(),
-    receivedFreezeQty: qty,
-    receivedLotId: lotRef.id,
-    receivedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  await batch.commit();
 }
 
 async function saveTenderFreezeDryReceipt({ p, productName, qty, staffName }) {
-  const now = new Date();
-  const batch = writeBatch(db);
-  const lotRef = doc(collection(db, 'frozenPanLots'));
-  const logRef = doc(collection(db, 'frozenPanLogs'));
-  const ledgerRef = doc(collection(db, 'stockLedger'));
-
-  batch.set(lotRef, {
-    productName,
-    date: p.date,
-    staffName,
-    initialQty: qty,
-    remaining: qty,
-    closed: false,
-    source: 'tenderIn',
-    sourceRefId: logRef.id,
-    note: null,
-    createdAt: now,
-    updatedAt: now,
+  return saveFirstFreezeDryReceipt({
+    db, productionId: p.id, date: p.date, productName, qty, staffName,
+    isTender: true, mutationToken: newProductionWriteToken(),
   });
-
-  batch.set(logRef, {
-    type: 'tenderIn',
-    date: p.date,
-    productName,
-    qty,
-    before: 0,
-    after: qty,
-    lotId: lotRef.id,
-    staffName,
-    uid: null,
-    note: null,
-    reason: null,
-    batchId: null,
-    ledgerId: null,
-    timestamp: now,
-  });
-
-  batch.set(ledgerRef, {
-    actionType: 'frozenPanTenderIn',
-    actionId: logRef.id,
-    timestamp: now,
-    date: p.date,
-    status: 'active',
-    items: [{
-      collection: 'frozenPanLots',
-      docId: lotRef.id,
-      field: 'remaining',
-      delta: qty,
-      before: 0,
-      after: qty,
-      label: `${productName} 동결판(텐더동결 입고)`,
-      stockUpdatedAtSnapshot: now,
-      isNewDoc: true,
-    }],
-  });
-
-  batch.update(doc(db, 'productions', p.id), {
-    received: true,
-    receivedFreezeType: 'frozenPan',
-    mutationToken: newProductionWriteToken(),
-    receivedFreezeQty: qty,
-    receivedLotId: lotRef.id,
-    receivedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  await batch.commit();
 }
 
 function getProductionUnitRowName(p, ingredients, recipeRows = recipes) {

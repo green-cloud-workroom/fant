@@ -1,13 +1,13 @@
 import {staffError} from '../utils/staffText.js';
 import { db } from '../firebase.js';
 import {
-  collection, getDocsFromServer as getDocs, doc, updateDoc, query, orderBy,
-  writeBatch, increment
+  collection, getDocsFromServer as getDocs, doc, updateDoc, query, orderBy
 } from 'firebase/firestore';
 import { getTodayKST as getToday } from '../utils/date.js';
 import * as appState from '../app.js';
 import { showConfirmModal } from '../utils/modal.js';
 import { cancelFreezeOrderTransaction } from '../services/freezeOrderCancel.js';
+import { createFreezeOrderTransaction } from '../services/freezeOrderCreate.js';
 import {pageResource} from '../state/pageResources.js';
 import {pageRefresh} from '../utils/pageRefresh.js';
 import {getPageContext,registerPageCleanup} from '../utils/pageLifecycle.js';
@@ -233,6 +233,7 @@ function orderCardHtml(order, isAdmin) {
 // ─── Create Order Modal ───────────────────────────────────────────
 
 function showCreateModal(stock, lots) {
+  const orderRef = doc(collection(db, 'freezeOrders'));
   const productOptionHtml = Object.entries(stock)
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([n, q]) => `<option value="${esc(n)}">${esc(n)} (${q}판)</option>`)
@@ -309,7 +310,6 @@ function showCreateModal(stock, lots) {
 
   document.getElementById('fo_save').addEventListener('click', async () => {
  return runPageCommand(freezeOpResource,async command=>{
-  const {writeBatch}=commandWrites(command);
 
     const date = document.getElementById('fo_date').value;
     if (!date) { alert('날짜를 입력해주세요.'); return; }
@@ -340,34 +340,18 @@ function showCreateModal(stock, lots) {
       if (!ok) return;
     }
 
-    // FIFO 차감 계산
-    let deductions;
+    // 화면 재고로 사전 검사. 실제 차감은 거래에서 최신 잔량으로 다시 계산한다.
     try {
-      deductions = calcDeductions(items, lots);
+      calcDeductions(items, lots);
     } catch (err) {
       alert(staffError(err)); return;
     }
 
-    const batch = writeBatch(db);
-    // 차감 적용 (잔량 0이 되는 lot은 closed 처리)
-    deductions.forEach(d => {
-      const lot = lots.find(l => l.id === d.lotId);
-      const fullyUsed = lot && Number(lot.remaining || 0) - d.amount <= 0;
-      batch.update(doc(db, 'frozenPanLots', d.lotId), {
-        remaining: increment(-d.amount),
-        ...(fullyUsed ? { closed: true } : {}),
-        updatedAt: new Date(),
-      });
-    });
-    // 발주서 저장
-    const orderRef = doc(collection(db, 'freezeOrders'));
-    batch.set(orderRef, {
-      date, items, totalPans, deductions,
-      status: 'active',
-      layout: null, layoutConfirmedAt: null, layoutConfirmedBy: null,
-      createdAt: new Date(), createdBy: getCurrentProductionRole() || '',
-    });
-    await batch.commit();
+    await commandWrites(command).runTransaction(db, tx => createFreezeOrderTransaction(tx, db, {
+      orderRef, date, items, totalPans,
+      lotIds: lots.filter(l => items.some(i => !i.isVirtual && i.productName === l.productName)).map(l => l.id),
+      createdBy: getCurrentProductionRole() || '',
+    }));
 
     if(!command.isCurrent())return;
     closeModal();
