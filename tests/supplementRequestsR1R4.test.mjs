@@ -56,9 +56,20 @@ test('R3 omitted extraWrites preserves exact legacy return values and writes',as
     })():f.manual;
     const result=await service.saveManualMovement({db:{},name:'supplementLogs',stockId:item.supplementTypeId,uid:by.uid,
       log:{type:'in',date:'2026-09-14',qty:2,supplementTypeId:item.supplementTypeId,staffName:by.name},selection:{kind:'receipt',operationId:'legacy-regression'}});
-    return JSON.stringify({result,commits:f.state.commits});
+    // e2beda5: 활동 이력 message만 별도 검증하도록 기존 JSON 직렬화 결과를 객체로 반환한다.
+    return JSON.parse(JSON.stringify({result,commits:f.state.commits}));
   }
-  assert.equal(await run(false),await run(true));
+  // e2beda5: 내부 ID 대신 품목명 확인 안내와 봉 단위를 표시하며 message 외 모든 값은 보존한다.
+  const current=await run(false),legacy=await run(true);
+  for(const [execution,message]of [[legacy,'실제 입고 — r_10 2 / '],[current,'실제 입고 — 영양제 품목명 확인 필요 2봉 / ']]){
+    const activityWrites=execution.commits.flat().filter(op=>op.target.path.startsWith('activityLogs/'));
+    assert.equal(activityWrites.length,1);
+    assert.equal(activityWrites[0].data.message,message);
+    delete activityWrites[0].data.message;
+  }
+  assert.deepEqual(current,legacy);
+  // message 삭제 후에도 나머지 키 순서를 포함한 기존 JSON 비교의 엄격함을 유지한다.
+  assert.equal(JSON.stringify(current),JSON.stringify(legacy));
 });
 test('R3 stock/log/key/event commit together, retry callback and subsequent run never duplicate',async()=>{
   const f=await fixture({retryTransactionCallbackOnce:true});

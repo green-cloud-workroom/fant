@@ -91,7 +91,8 @@ test('lost write acknowledgement blocks queued edits without a duplicate dispatc
     e.page.showMeatTypesModal();e.state.failNextCommit='after';
     e.fill('.m-unit-weight','750');const first=e.fire('.m-unit-weight','change');
     e.fill('.m-min-qty','3');const second=e.fire('.m-min-qty','change');await Promise.all([first,second]);
-    assert.equal(e.state.writes.length,1);assert.equal(e.state.rows.meatTypes[0].minimumQtyG,undefined);assert.match(e.alerts.join('\n'),/자동 재전송하지 않습니다/);e.assertPreserved();
+    // e2beda5: 결과 미확정 안내를 직원용 문구로 변경했으며 후속 저장 차단 안내는 유지한다.
+    assert.equal(e.state.writes.length,1);assert.equal(e.state.rows.meatTypes[0].minimumQtyG,undefined);assert.ok(e.alerts.join('\n').includes('저장 결과를 아직 확인하지 못했습니다. 입력값을 보존하고 기존 작업의 결과를 확인해주세요. 새로 저장하면 중복 처리될 수 있습니다.'));assert.ok(e.alerts.includes('직전 저장 결과를 확인해야 합니다. 입력을 복사한 뒤 화면을 다시 불러와주세요.'));e.assertPreserved();
   }finally{await e.cleanup();}
 });
 

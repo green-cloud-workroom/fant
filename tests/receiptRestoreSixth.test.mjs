@@ -13,7 +13,14 @@ for(const name of ['frozenProduct','main'])test(`flag off ${name} preserves the 
    e.state.rows.frozenLogs=[{id:'r',productId:product.id,date:e.today,timestamp:1,status:'active',qty:4,deductedBagQty:4}];
   }
   await render(baseline);await render(current);
-  if(name==='main') assert.equal(html(current),html(baseline));
+  // b963a5f: 메인에 추가된 부족재고 요약 버튼 하나만 제외하고 기준 화면 전체를 비교한다.
+  if(name==='main'){
+   const selector='button.stock-alert-summary[type="button"][data-stock-alert-summary]';
+   assert.equal(current.document.querySelectorAll(selector).length,1);
+   assert.equal(baseline.document.querySelectorAll(selector).length,0);
+   current.document.querySelector(selector).remove();
+   assert.equal(html(current),html(baseline));
+  }
   if(name==='frozenProduct'){
    await baseline.fire('.recipe-list-item');
    await current.fire('[data-log-details="0"]');

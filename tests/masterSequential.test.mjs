@@ -156,7 +156,8 @@ test('lost category acknowledgement never retries or sends the next queued edit'
   e.page.showMeatStockCategoriesModal();e.state.failNextCommit='after';
   e.fill('.stock-category-name[data-id="g1"]','내 수정');const first=e.fire('.stock-category-name[data-id="g1"]','change');
   e.fill('.stock-category-name[data-id="g2"]','후속 수정');const second=e.fire('.stock-category-name[data-id="g2"]','change');await Promise.all([first,second]);
-  assert.equal(e.state.writes.length,1);assert.equal(e.state.rows.settings[0].groups.find(row=>row.id==='g2').name,'분류2');assert.match(e.alerts.join('\n'),/자동 재전송하지 않습니다/);e.assertPreserved();
+  // e2beda5: 결과 미확정 안내를 직원용 문구로 변경했으며 후속 저장 차단 안내는 유지한다.
+  assert.equal(e.state.writes.length,1);assert.equal(e.state.rows.settings[0].groups.find(row=>row.id==='g2').name,'분류2');assert.ok(e.alerts.join('\n').includes('저장 결과를 아직 확인하지 못했습니다. 입력값을 보존하고 기존 작업의 결과를 확인해주세요. 새로 저장하면 중복 처리될 수 있습니다.'));assert.ok(e.alerts.includes('직전 저장 결과를 확인해야 합니다. 입력을 복사한 뒤 화면을 다시 불러와주세요.'));e.assertPreserved();
  }finally{await e.cleanup();}
 });
 
@@ -188,6 +189,7 @@ for(const operation of ['activation','add','reorder'])test(`uncertain ${operatio
   const commits=e.state.commits.length;assert.equal(commits,1);
   e.fill('.m-unit-weight','750');await e.fire('.m-unit-weight','change');
   assert.equal(e.state.commits.length,commits);assert.equal(e.state.rows.meatTypes.find(row=>row.id==='m1').defaultUnitWeightG,1000);
-  assert.match(e.alerts.join('\n'),/자동 재전송하지 않습니다/);e.assertPreserved();
+  // e2beda5: 결과 미확정 안내를 직원용 문구로 변경했으며 후속 저장 차단 안내는 유지한다.
+  assert.ok(e.alerts.join('\n').includes('저장 결과를 아직 확인하지 못했습니다. 입력값을 보존하고 기존 작업의 결과를 확인해주세요. 새로 저장하면 중복 처리될 수 있습니다.'));assert.ok(e.alerts.includes('직전 저장 결과를 확인해야 합니다. 입력을 복사한 뒤 화면을 다시 불러와주세요.'));e.assertPreserved();
  }finally{await e.cleanup();}
 });
