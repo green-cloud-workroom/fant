@@ -522,6 +522,16 @@ export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLA
         ...(result.productionIds ? { productionIds: result.productionIds } : {}),
         ...(result.missingProductionIds ? { missingProductionIds: result.missingProductionIds } : {}),
         ...(result.changedProductionIds ? { changedProductionIds: result.changedProductionIds } : {}),
+        ...((id === 1 || id === 9) && result.code === LATE_CARDS
+          && result.missingProductionIds?.length > 0 && result.changedProductionIds?.length > 0
+          && Array.isArray(result.details)
+          && result.details.length === result.missingProductionIds.length + result.changedProductionIds.length
+          ? { parts: [
+            { label: '자동 차감이 안 된 생산', count: result.missingProductionIds.length,
+              details: (result.details || []).slice(0, result.missingProductionIds.length) },
+            { label: '수량이 바뀐 생산', count: result.changedProductionIds.length,
+              details: (result.details || []).slice(result.missingProductionIds.length) },
+          ] } : {}),
         ...(result.runDate ? { runDate: result.runDate } : {})
       });
     }

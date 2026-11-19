@@ -492,6 +492,8 @@ try {
     ['rolledBack supplement', [cardA, cardB], done, [evidence, { ...extra, status: 'rolledBack' }]],
     ['missing', [cardA, cardB], done, [evidence]],
     ['changed', [{ ...cardA, ingredientsSnapshot: ingredient(2500) }], done, [evidence]],
+    ['mixed: two missing, one changed', [{ ...cardA, ingredientsSnapshot: ingredient(2500) },
+      cardB, { ...cardB, id: 'pC', recipeName: '검증 C' }], done, [evidence]],
     ['normal', [cardA], done, [evidence]],
     ['legacy', [cardA, cardB], done, [{ id: 'evidence' }]],
     ['no completion', [cardA], [], []],

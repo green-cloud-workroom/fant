@@ -194,7 +194,12 @@ test('aggregation names only late-card items 1 and 9 by missing and changed card
         details: ['pB', 'pA (수량 바뀜)'], productionIds: ['pB', 'pA'], runDate: D, ...ids };
       const { blocked, ...metadata } = result;
       assert.deepEqual(aggregateBlockingItems({ [`item${id}`]: result }).items, [
-        { id, label, jumpMenu: 'main', ...metadata },
+        { id, label, jumpMenu: 'main', ...metadata,
+          ...(ids.missingProductionIds?.length && ids.changedProductionIds?.length ? { parts: [
+            { label: '자동 차감이 안 된 생산', count: 1, details: ['pB'] },
+            { label: '수량이 바뀐 생산', count: 1, details: ['pA (수량 바뀜)'] },
+          ] } : {}),
+        },
       ]);
     }
   }
@@ -205,6 +210,70 @@ test('aggregation names only late-card items 1 and 9 by missing and changed card
     { id: 7, label: '계란 출고 미입력' },
     { id: 1, label: '내일생산불러오기 처리 안 됨' },
   ]);
+});
+
+test('mixed late-card parts split exact details and counts for items 1 and 9', () => {
+  for (const missing of [[b], [b, card('pC', 3000)]]) {
+    const cards = [card('pA', 2500), ...missing];
+    for (const [id, result] of [[1, judge(cards)], [9, own(cards)]]) {
+      const item = aggregateBlockingItems({ [`item${id}`]: result }).items[0];
+      assert.deepEqual(item.parts, [
+        { label: '자동 차감이 안 된 생산', count: missing.length,
+          details: missing.length === 1 ? ['품목 pB 1kg'] : ['품목 pB 1kg', '품목 pC 3kg'] },
+        { label: '수량이 바뀐 생산', count: 1, details: ['품목 pA 2.5kg (수량 바뀜)'] },
+      ]);
+      const { parts, ...unchanged } = item;
+      const { blocked, ...metadata } = result;
+      assert.deepEqual(unchanged, { id, label: '자동 차감이 안 된 생산·수량이 바뀐 생산',
+        jumpMenu: 'main', ...metadata });
+      assert.equal(aggregateBlockingItems({ [`item${id}`]: result }).totalBlocked, 1);
+    }
+  }
+});
+
+test('mixed late-card parts require an array with exactly one detail per production ID', () => {
+  for (const id of [1, 9]) {
+    for (const details of [['추가1', '추가2'], ['추가1', '추가2', '변경', '초과'], [], undefined,
+      '추가1', ['추가1', '추가2', '변경']]) {
+      const result = { blocked: true, code: LATE_CARDS, reason: '차감 확인', count: 3,
+        productionIds: ['pB', 'pC', 'pA'], missingProductionIds: ['pB', 'pC'],
+        changedProductionIds: ['pA'], runDate: D,
+        ...(details === undefined ? {} : { details }) };
+      const aggregated = aggregateBlockingItems({ [`item${id}`]: result });
+      const item = aggregated.items[0];
+      if (Array.isArray(details) && details.length === 3) {
+        assert.deepEqual(item.parts, [
+          { label: '자동 차감이 안 된 생산', count: 2, details: ['추가1', '추가2'] },
+          { label: '수량이 바뀐 생산', count: 1, details: ['변경'] },
+        ]);
+      } else {
+        assert.ok(!('parts' in item));
+      }
+      const { parts, ...unchanged } = item;
+      const { blocked, ...metadata } = result;
+      assert.deepEqual(unchanged, { id, label: '자동 차감이 안 된 생산·수량이 바뀐 생산',
+        jumpMenu: 'main', ...metadata, details: details || [] });
+      assert.equal(aggregated.totalBlocked, 1);
+    }
+  }
+});
+
+test('parts field is absent outside mixed late-card items', () => {
+  for (const id of [1, 9]) {
+    for (const cards of [[a, b], [card('pA', 2500)]]) {
+      const result = id === 1 ? judge(cards) : own(cards);
+      assert.ok(!('parts' in aggregateBlockingItems({ [`item${id}`]: result }).items[0]));
+    }
+  }
+  const unloaded = judge([a, b], null, []);
+  const other = { blocked: true, count: 3, details: ['추가', '추가2', '변경'],
+    missingProductionIds: ['b', 'c'], changedProductionIds: ['a'] };
+  for (const results of [{ item1: unloaded }, { item1: other }, { item9: other },
+    { item2: { ...other, code: LATE_CARDS } }]) {
+    const aggregated = aggregateBlockingItems(results);
+    assert.equal(aggregated.items.length, 1);
+    assert.ok(!('parts' in aggregated.items[0]));
+  }
 });
 
 test('needs sum matching meats, sort IDs, and count only requested bags', () => {
