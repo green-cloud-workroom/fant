@@ -440,6 +440,18 @@ function showBlockingModal(options = {}) {
       const jumpButtonHtml = isWarning
         ? ''
         : `<button class="btn-primary blocking-modal-jump" data-jump="${it.jumpMenu}" data-blocker="${it.id}">${[4,5,6].includes(it.id)?escapeModalText(dateLabel)+' 기록 확인':'처리하러 가기'}</button>`;
+      if (!isWarning && Array.isArray(it.parts) && it.parts.length >= 2) {
+        return it.parts.map((part, partIndex) => `
+        <div class="blocking-modal-item">
+          <span class="blocking-modal-item-num">${partIndex === 0 ? num : ''}</span>
+          <span class="blocking-modal-item-label">${escapeModalText(part.label)} ${escapeModalText(part.count)}건</span>
+          ${partIndex === 0 ? jumpButtonHtml : '<span></span>'}
+          <ul class="blocking-modal-details">
+            ${(part.details || []).map(d => `<li>${escapeModalText(d)}</li>`).join('')}
+          </ul>
+        </div>
+      `).join('');
+      }
       return `
         <div class="blocking-modal-item">
           <span class="blocking-modal-item-num">${num}</span>

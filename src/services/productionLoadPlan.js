@@ -1,10 +1,15 @@
 import { doc, collection } from 'firebase/firestore';
+import { productionCardNeeds } from '../domain/productionCoverage.js';
 
-// FIFO calculation shared by the page and real SDK regression tests. All IO is staged.
-export async function buildProductionLoad({ db, today, nextBizDay, staffName, writer, executionId, meatStocks, recipes, targetProductions, recordMeatLog, recordActivity, notify }) {
-  const { getDoc, updateDoc, addDoc, setDoc } = writer;
+// FIFO calculation shared by completion and supplemental loads. All IO is staged.
+export async function stageProductionDeduction({ db, today, staffName, writer, executionId,
+  meatStocks, recipes, targetProductions, recordMeatLog, recordActivity, notify,
+  reason = '내일생산불러오기 차감', note = '내일생산불러오기 자동차감',
+  shortageSuffix = '내일 생산을 불러올 수 없습니다.' }) {
+  const { getDoc, updateDoc, addDoc } = writer;
     const meatNeeds = {};
     const bagNeeds = {};
+    const countedBagProductionIds = new Set();
 
     for (const p of targetProductions) {
       const recipe = recipes.find(r => r.id === p.recipeId);
@@ -18,6 +23,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
         const boxQty = p.rawBoxQty || 0;
         const bagSnap = await getDoc(doc(db, 'bagTypes', recipe.bagTypeId));
         if (bagSnap.exists()) {
+          countedBagProductionIds.add(p.id);
           bagNeeds[recipe.bagTypeId] = (bagNeeds[recipe.bagTypeId] || 0) + (boxQty * 20); // 1제품박스=20팩=봉투20장
         }
       }
@@ -29,7 +35,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
       if (bagSnap.exists()) {
         const current = bagSnap.data().currentQty || 0;
         if (current < needed) {
-          notify(`봉투가 부족하여 내일 생산을 불러올 수 없습니다.\n${bagSnap.data().name || ''} 봉투: 현재 ${current}장 / 필요 ${needed}장`);
+          notify(`봉투가 부족하여 ${shortageSuffix}\n${bagSnap.data().name || ''} 봉투: 현재 ${current}장 / 필요 ${needed}장`);
           return false;
         }
       }
@@ -56,7 +62,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
       if (totalAvailable < neededG) {
         const meatName = meatStocks.find(s => s.meatTypeId === meatTypeId)?.meatNameSnapshot || '원료명 확인 필요';
         notify(
-          `${meatName} 재고가 부족하여 내일 생산을 불러올 수 없습니다.\n\n` +
+          `${meatName} 재고가 부족하여 ${shortageSuffix}\n\n` +
           `필요량: ${(neededG/1000).toFixed(1)}kg\n` +
           `현재 합계: ${(totalAvailable/1000).toFixed(1)}kg\n` +
           `  - 재포장: ${(repackedSum/1000).toFixed(1)}kg\n` +
@@ -97,7 +103,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
           before: s.remaining,
           after: newRemaining,
           staff: staffName,
-          reason: '내일생산불러오기 차감',
+          reason,
           batchId: productionBatchId,
         });
 
@@ -130,7 +136,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
             before: s.remaining,
             after: newRemaining,
             staff: staffName,
-            reason: '내일생산불러오기 차감',
+            reason,
             batchId: productionBatchId,
           });
 
@@ -298,7 +304,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
             before: s.remaining,
             after: newRemaining,
             staff: staffName,
-            reason: '내일생산불러오기 차감',
+            reason,
             batchId: productionBatchId,
           });
 
@@ -315,10 +321,21 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
         const newQty = current - neededPcs;
         await updateDoc(doc(db, 'bagTypes', bagTypeId), { currentQty: newQty, updatedAt: new Date() });
         ledgerItems.push({ collection: 'bagTypes', docId: bagTypeId, field: 'currentQty', delta: -neededPcs, before: current, after: newQty, label: `${bagSnap.data().name} 봉투`, stockUpdatedAtSnapshot: new Date() });
-        await addDoc(collection(db, 'bagLogs'), { date: today, timestamp: new Date(), bagTypeId, bagNameSnapshot: bagSnap.data().name, type: 'autoDeduct', qty: -neededPcs, before: current, after: newQty, staffName, note: '내일생산불러오기 자동차감' });
+        await addDoc(collection(db, 'bagLogs'), { date: today, timestamp: new Date(), bagTypeId, bagNameSnapshot: bagSnap.data().name, type: 'autoDeduct', qty: -neededPcs, before: current, after: newQty, staffName, note });
       }
     }
 
+    return { ledgerItems, productionNeeds: targetProductions.map(p => recipes.some(recipe => recipe.id === p.recipeId)
+        ? productionCardNeeds(p, { countBags: countedBagProductionIds.has(p.id) })
+        : { productionId: p.id, meat: [], bagQty: null }) };
+}
+
+export async function buildProductionLoad(args) {
+  const { db, today, nextBizDay, staffName, writer, targetProductions } = args;
+  const { updateDoc, addDoc, setDoc } = writer;
+  const deduction = await stageProductionDeduction(args);
+  if (deduction === false) return false;
+  const { ledgerItems, productionNeeds } = deduction;
     // ledger 저장
     const ledgerRef = await addDoc(collection(db, 'stockLedger'), {
       actionType: 'productionCompletion',
@@ -327,6 +344,7 @@ export async function buildProductionLoad({ db, today, nextBizDay, staffName, wr
       runDate: today,
       status: 'active',
       items: ledgerItems,
+      productionNeeds,
     });
 
     // productionCompletion 저장

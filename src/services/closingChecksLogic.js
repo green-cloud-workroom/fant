@@ -1,5 +1,6 @@
 import {displayActivity} from '../utils/activityDisplay.js';
 import {isHistoryOnlyActivity} from '../domain/activityLogPolicy.js';
+import { LATE_CARDS, judgeProductionCoverage } from '../domain/productionCoverage.js';
 // src/services/closingChecksLogic.js
 //
 // 마감 차단/경고 항목 판정 — 순수 함수 + 집계 함수.
@@ -33,18 +34,22 @@ export const DEFAULT_CLOSING_FLAGS = {
  * @param {string} dateStr - 'YYYY-MM-DD' 마감하려는 날짜
  * @returns {{blocked: boolean, reason: string, count: number}}
  */
-export function judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr) {
+export function judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr, ledgers = []) {
   // 다음 영업일에 production 없으면 처리할 게 없으므로 통과
   if (!nextDayProductions || nextDayProductions.length === 0) {
     return { blocked: false, reason: '', count: 0 };
   }
 
   // 해당 날짜에 productionCompletion이 'completed' 상태로 존재하는지
-  const isCompleted = (completions || []).some(c =>
+  const completed = (completions || []).filter(c =>
     c.runDate === dateStr && c.status === 'completed'
   );
 
-  if (isCompleted) {
+  if (completed.length) {
+    for (const completion of completed) {
+      const result = judgeLateProductionCards(nextDayProductions, completion, ledgers, false);
+      if (result) return { ...result, runDate: dateStr };
+    }
     return { blocked: false, reason: '', count: 0 };
   }
 
@@ -53,6 +58,43 @@ export function judgeTomorrowProductionLoaded(nextDayProductions, completions, d
     reason: `다음 영업일 생산 ${nextDayProductions.length}건이 있는데 내일생산불러오기를 진행하지 않았습니다`,
     count: nextDayProductions.length
   };
+}
+
+function judgeLateProductionCards(cards, completion, ledgers, ownDay) {
+  const ledger = ledgers.find(row => row?.id === completion.ledgerId);
+  const supplements = ledger?.id ? ledgers.filter(row => row?.parentLedgerId === ledger.id) : [];
+  const { missing, changed } = judgeProductionCoverage(cards, ledger, supplements);
+  if (!missing.length && !changed.length) return null;
+  const production = ownDay ? '오늘 생산' : '생산';
+  const title = missing.length ? '자동 차감이 안 된 생산이 있습니다.' : '수량이 바뀐 생산이 있습니다.';
+  const reason = missing.length && changed.length
+    ? `불러오기 후에 추가된 ${production}과 수량이 바뀐 ${production}이 있어서, 원료·봉투 재고가 맞지 않습니다.`
+    : missing.length
+      ? `불러오기 후에 추가된 ${production}인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.`
+      : `불러오기 후에 ${ownDay ? '오늘 생산 수량' : '수량'}이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.`;
+  const detail = card => `${card.recipeName || '생산 품목명 확인 필요'} ${card.productionUnitQty ?? ''}${card.productionUnitName || ''}`;
+  return {
+    blocked: true,
+    code: LATE_CARDS,
+    title,
+    reason,
+    count: missing.length + changed.length,
+    details: [...missing.map(detail), ...changed.map(card => `${detail(card)} (수량 바뀜)`)],
+    productionIds: [...missing, ...changed].map(card => card.id),
+    ...(missing.length ? { missingProductionIds: missing.map(card => card.id) } : {}),
+    ...(changed.length ? { changedProductionIds: changed.map(card => card.id) } : {}),
+  };
+}
+
+export function judgeOwnProductionCovered(todayProductions, targetCompletions, dateStr, ledgers = []) {
+  const cards = (todayProductions || []).filter(card => card?.date === dateStr && card.status !== 'deleted');
+  const pass = { blocked: false, reason: '', count: 0 };
+  if (!cards.length) return pass;
+  for (const completion of (targetCompletions || []).filter(row => row.targetProductionDate === dateStr && row.status === 'completed')) {
+    const result = judgeLateProductionCards(cards, completion, ledgers, true);
+    if (result) return { ...result, runDate: completion.runDate || completion.id };
+  }
+  return pass;
 }
 
 /**
@@ -406,7 +448,8 @@ export const BLOCKING_ITEM_META = {
   5: { label: '생산 로그 미확인 항목 있음', jumpMenu: 'main' },
   6: { label: '사무 로그 미확인 항목 있음', jumpMenu: 'main' },
   7: { label: '계란 출고 미입력', jumpMenu: 'egg' },
-  8: { label: '제품입고 미완료', jumpMenu: 'main' }
+  8: { label: '제품입고 미완료', jumpMenu: 'main' },
+  9: { label: '추가 생산 원료 차감 미반영', jumpMenu: 'main' }
 };
 
 export const WARNING_ITEM_META = {
@@ -415,6 +458,18 @@ export const WARNING_ITEM_META = {
   3: { label: '원육 최소재고 미달', jumpMenu: 'meat' },
   4: { label: '영양제 5봉 미만', jumpMenu: 'supplement' },
 };
+
+function blockingItemLabel(id, result) {
+  if ((id === 1 || id === 9) && result.code === LATE_CARDS) {
+    if (result.changedProductionIds?.length) {
+      return result.missingProductionIds?.length
+        ? '자동 차감이 안 된 생산·수량이 바뀐 생산'
+        : '수량이 바뀐 생산';
+    }
+    return '자동 차감이 안 된 생산';
+  }
+  return BLOCKING_ITEM_META[id].label;
+}
 
 /**
  * [Phase 3a 신규]
@@ -443,6 +498,7 @@ export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLA
     6: { result: results.item6, flag: 'blockOfficeLog' },
     7: { result: results.item7, flag: 'blockEggOut' },
     8: { result: results.item8, flag: 'blockProductReceipt' },
+    9: { result: results.item9, flag: 'blockTomorrowProd' },
   };
   const warningMap = {
     1: { result: results.warn1, flag: 'warnNoTomorrowProd' },
@@ -453,17 +509,33 @@ export function aggregateBlockingItems(results = {}, flags = DEFAULT_CLOSING_FLA
   const items = [];
   const warnings = [];
 
-  for (const id of [3, 2, 8, 7, 4, 5, 6, 1]) {
+  for (const id of [3, 2, 8, 7, 4, 5, 6, 1, 9]) {
     const entry = blockerMap[id];
     const result = entry?.result;
     if (mergedFlags[entry.flag] && result && result.blocked) {
       items.push({
         id,
-        label: BLOCKING_ITEM_META[id].label,
+        label: blockingItemLabel(id, result),
+        ...(result.title ? { title: result.title } : {}),
         reason: result.reason || '',
         count: result.count || 0,
         details: result.details || [],
-        jumpMenu: BLOCKING_ITEM_META[id].jumpMenu
+        jumpMenu: BLOCKING_ITEM_META[id].jumpMenu,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.productionIds ? { productionIds: result.productionIds } : {}),
+        ...(result.missingProductionIds ? { missingProductionIds: result.missingProductionIds } : {}),
+        ...(result.changedProductionIds ? { changedProductionIds: result.changedProductionIds } : {}),
+        ...((id === 1 || id === 9) && result.code === LATE_CARDS
+          && result.missingProductionIds?.length > 0 && result.changedProductionIds?.length > 0
+          && Array.isArray(result.details)
+          && result.details.length === result.missingProductionIds.length + result.changedProductionIds.length
+          ? { parts: [
+            { label: '자동 차감이 안 된 생산', count: result.missingProductionIds.length,
+              details: (result.details || []).slice(0, result.missingProductionIds.length) },
+            { label: '수량이 바뀐 생산', count: result.changedProductionIds.length,
+              details: (result.details || []).slice(result.missingProductionIds.length) },
+          ] } : {}),
+        ...(result.runDate ? { runDate: result.runDate } : {})
       });
     }
   }

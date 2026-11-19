@@ -8,12 +8,14 @@
 import { createReadScope } from './readScope.js';
 import { createServerReadScope } from './serverReadScope.js';
 import { db } from '../firebase.js';
+import { LATE_CARDS } from '../domain/productionCoverage.js';
 import { collection, doc, query, where, documentId, orderBy, limit, startAfter } from 'firebase/firestore';
 import { getNextBusinessDayByType, ensureHolidaysCache } from '../utils/date.js';
 import { getEarliestUnclosedWorkday, isDateClosed } from '../closing.js';
 import {
   DEFAULT_CLOSING_FLAGS,
   judgeTomorrowProductionLoaded,
+  judgeOwnProductionCovered,
   judgeFrozenOrdersConfirmed,
   judgeSchedulesProcessed,
   judgeEggOutputForProduction,
@@ -32,7 +34,7 @@ async function readDateRows(name, date, scope, field = 'date') {
   const cached = scope.closingRows?.[name];
   if (cached?.has(date)) return cached.get(date);
   const snap = await scope.getDocs(query(collection(db, name), where(field, '==', date)));
-  return snap.docs.map(item => item.data());
+  return snap.docs.map(item => ({ ...item.data(), id: item.id }));
 }
 
 async function preloadClosingRows(dates, scope) {
@@ -40,17 +42,18 @@ async function preloadClosingRows(dates, scope) {
   const wanted = {
     productions: [...new Set([...dates, ...nextDates])],
     productionCompletion: dates,
+    productionCompletionByTarget: dates,
     frozenPanStock: dates,
     schedules: dates,
     eggLogs: dates,
   };
   const names = Object.keys(wanted);
   const batches = await Promise.all(names.map(async name => {
-    const field = name === 'productionCompletion' ? 'runDate' : 'date';
-    const snap = await scope.getDocs(query(collection(db, name), where(field, 'in', wanted[name])));
+    const field = name === 'productionCompletionByTarget' ? 'targetProductionDate' : name === 'productionCompletion' ? 'runDate' : 'date';
+    const snap = await scope.getDocs(query(collection(db, name === 'productionCompletionByTarget' ? 'productionCompletion' : name), where(field, 'in', wanted[name])));
     const byDate = new Map(wanted[name].map(date => [date, []]));
     for (const item of snap.docs) {
-      const row = item.data();
+      const row = { ...item.data(), id: item.id };
       byDate.get(row[field])?.push(row);
     }
     return byDate;
@@ -67,7 +70,43 @@ export async function checkTomorrowProductionLoaded(dateStr, scope = createReadS
     readDateRows('productionCompletion', dateStr, scope, 'runDate'),
   ]);
 
-  return judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr);
+  const ledgers = await readCoverageLedgers(nextDayProductions, completions.filter(row => row.runDate === dateStr), scope);
+  return judgeTomorrowProductionLoaded(nextDayProductions, completions, dateStr, ledgers);
+}
+
+async function readCoverageLedgers(cards, completions, scope) {
+  if (!cards.length) return [];
+  const completed = completions.filter(row => row.status === 'completed' && typeof row.ledgerId === 'string'
+    && row.ledgerId.trim().length > 0 && !row.ledgerId.includes('/'));
+  const parents = (await Promise.all([...new Set(completed.map(row => row.ledgerId))].map(async id => {
+    const snapshot = await scope.getDoc(doc(db, 'stockLedger', id));
+    return snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } : null;
+  }))).filter(Boolean);
+  const supplements = await Promise.all(parents.map(async parent => {
+    if (!Array.isArray(parent.productionIds) || cards.every(card => parent.productionIds.includes(card.id))) return [];
+    const snap = await scope.getDocs(query(collection(db, 'stockLedger'), where('parentLedgerId', '==', parent.id)));
+    return snap.docs.map(item => ({ ...item.data(), id: item.id }));
+  }));
+  return [...parents, ...supplements.flat()];
+}
+
+export async function checkOwnProductionCovered(dateStr, scope = createReadScope()) {
+  const cards = (await readDateRows('productions', dateStr, scope))
+    .filter(card => card.date === dateStr && card.status !== 'deleted');
+  if (!cards.length) return judgeOwnProductionCovered([], [], dateStr);
+  // closingRows.productionCompletion is indexed by runDate, never targetProductionDate.
+  const cached = scope.closingRows?.productionCompletionByTarget;
+  let rows;
+  if (cached?.has(dateStr)) {
+    rows = cached.get(dateStr);
+  } else {
+    const snap = await scope.getDocs(query(collection(db, 'productionCompletion'), where('targetProductionDate', '==', dateStr)));
+    rows = snap.docs.map(item => ({ ...item.data(), id: item.id }));
+  }
+  const completions = rows
+    .filter(row => row.targetProductionDate === dateStr && row.status === 'completed');
+  const ledgers = await readCoverageLedgers(cards, completions, scope);
+  return judgeOwnProductionCovered(cards, completions, dateStr, ledgers);
 }
 
 /**
@@ -215,6 +254,7 @@ export async function getAllBlockingItems(dateStr, scope = createServerReadScope
     item6,
     item7,
     item8,
+    item9,
     warn1,
     warn2,
     warn3,
@@ -229,6 +269,7 @@ export async function getAllBlockingItems(dateStr, scope = createServerReadScope
     checkOfficeLogsAcknowledged(dateStr, scope),
     checkEggOutputForProduction(dateStr, scope),
     checkProductReceiptsCompleted(dateStr, scope),
+    checkOwnProductionCovered(dateStr, scope),
     checkNoTomorrowProduction(dateStr, scope),
     checkBagMinimumStock(scope),
     checkMeatMinimumStock(scope),
@@ -245,6 +286,7 @@ export async function getAllBlockingItems(dateStr, scope = createServerReadScope
     item6,
     item7,
     item8,
+    item9,
     warn1,
     warn2,
     warn3,
@@ -320,7 +362,8 @@ async function findActionableWithScope(today, productions, scope) {
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason;
     const candidate = result.value;
-    if (!candidate.closed || candidate.blockingData.totalBlocked > 0) return candidate;
+    // 과거 마감분의 late-cards 소급 처리는 운영 결정 대기.
+    if (!candidate.closed || candidate.blockingData.items.some(item => item.code !== LATE_CARDS)) return candidate;
   }
 
   return null;
