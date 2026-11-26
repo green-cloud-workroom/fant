@@ -10,7 +10,7 @@ import { getTodayKST as getToday } from '../utils/date.js';
 import { makeSupplementId, makeSupplementName, makeSupplementSortOrder } from '../utils/supplement.js';
 import { showConfirmModal } from '../utils/modal.js';
 import Sortable from '../utils/sortable.js';
-import { pageResource } from '../state/pageResources.js';
+import { pageResource, snapshotFingerprint } from '../state/pageResources.js';
 import { withReadCommand } from '../services/readCommand.js';
 import { hasDirtyFields, canLeavePage, markFieldsSaved } from '../utils/formDraft.js';
 import { registerPageCleanup, getPageContext } from '../utils/pageLifecycle.js';
@@ -393,76 +393,45 @@ async function loadRecipeDeleteContext(recipe, scope={getDocs,getDoc}) {
   };
 }
 
-async function loadSupplementDeleteSummaries(recipe, removedUnits, scope={getDocs,getDoc}) {
-  const {getDocs,getDoc}=scope;
-  const summaries = [];
+async function confirmSupplementPresetDeletion(recipe, removedUnits, command) {
+  if (!removedUnits.length) return true;
+  const productions = await command.getDocs(query(collection(db, 'productions'), where('recipeId', '==', recipe.id)));
+  let linked = productions.size > 0;
   for (const unit of removedUnits) {
-    const supplementTypeId = makeSupplementId(recipe.id, unit);
-    const [typeSnap, stockSnap, logSnap] = await Promise.all([
-      getDoc(doc(db, 'supplementTypes', supplementTypeId)),
-      getDoc(doc(db, 'supplementStock', supplementTypeId)),
-      getDocs(query(
-      collection(db, 'supplementLogs'),
-      where('supplementTypeId', '==', supplementTypeId)
-    )),
+    if (linked) break;
+    const skuId = makeSupplementId(recipe.id, unit);
+    const [type, stock, logs] = await Promise.all([
+      command.getDoc(doc(db, 'supplementTypes', skuId)),
+      command.getDoc(doc(db, 'supplementStock', skuId)),
+      command.getDocs(query(collection(db, 'supplementLogs'), where('supplementTypeId', '==', skuId))),
     ]);
-    const stockQty = stockSnap.exists() ? stockSnap.data().currentQty : 0;
-    summaries.push({
-      unit,
-      supplementTypeId,
-      name: makeSupplementName(getDisplayName(recipe), unit),
-      stockQty,
-      typeExists: typeSnap.exists(),
-      stockExists: stockSnap.exists(),
-      logCount: logSnap.size,
-      logDocs: logSnap.docs,
-    });
+    linked = type.exists() || stock.exists() || logs.size > 0;
   }
-  return summaries;
-}
-
-async function confirmSupplementPresetDeletion(recipe, removedUnits, scope={getDocs,getDoc}) {
-  if (removedUnits.length === 0) return true;
-
-  const [summaries, productionSnap] = await Promise.all([
-    loadSupplementDeleteSummaries(recipe, removedUnits, scope),
-    scope.getDocs(query(collection(db, 'productions'), where('recipeId', '==', recipe.id))),
-  ]);
-  if (productionSnap.size > 0 || summaries.some(s => s.typeExists || s.stockExists || s.logCount > 0)) {
-    alert('생산 기록 또는 영양제 SKU·재고·이력이 연결되어 있어 생산단위를 삭제할 수 없습니다. 비활성화나 별도 정리 절차를 검토해주세요.');
+  if (linked) {
+    alert('생산 기록 또는 영양제 품목·재고·이력이 연결되어 있어 생산단위를 삭제할 수 없습니다. 영양제 사용만 중지하려면 생산단위를 유지하고 체크를 해제해주세요.');
     return false;
   }
-  const hasStock = summaries.some(s => s.stockQty > 0);
+  return showConfirmModal({
+    title: '생산단위 삭제',
+    message: `생산단위 ${removedUnits.join(', ')}을 프리셋에서 삭제하시겠습니까?`,
+    confirmText: '삭제', danger: true,
+  });
+}
 
-  if (hasStock && typeof window.openBlockingModal === 'function') {
-    const ok = await window.openBlockingModal({
-      variant: 'warning',
-      data: {
-        date: getToday(),
-        warnings: summaries.map(s => ({
-          reason: s.stockQty > 0
-            ? `영양제 ${s.name} ${s.stockQty}봉이 있는데 정말 삭제하시겠습니까?`
-            : `영양제 ${s.name}을 삭제합니다.`,
-          details: [
-            `생산단위: ${s.unit}`,
-            `현재 재고: ${s.stockQty}봉`,
-            `차감 이력: ${s.logCount}건`,
-            '영양제 SKU, 재고, 이력이 함께 삭제됩니다.',
-          ],
-        })),
-      },
-    });
-    return ok ? summaries : false;
-  }
+async function updateCurrentRecipe(command, id, applyChanges) {
+  const ref = doc(db, 'recipes', id);
+  const snapshot = await command.getDoc(ref);
+  await command.transaction(db, async tx => {
+    const current = await tx.get(ref);
+    if (!current.exists() || snapshotFingerprint(current) !== snapshotFingerprint(snapshot)) {
+      throw new Error('레시피가 변경되었습니다. 최신 자료를 확인한 뒤 다시 저장해주세요.');
+    }
+    await applyChanges(tx, ref, current.data());
+  }, {targets: [ref]});
+}
 
-  const hasLogs = summaries.some(s => s.logCount > 0);
-  const message = hasLogs
-    ? summaries.map(s => s.logCount > 0
-      ? `생산단위 ${s.unit}의 차감 이력이 ${s.logCount}건 있습니다. 삭제 시 이력도 함께 삭제됩니다.`
-      : `생산단위 ${s.unit}을 프리셋에서 삭제합니다. 영양제 SKU도 함께 삭제됩니다.`
-    ).join('\n')
-    : summaries.map(s => `생산단위 ${s.unit}을 프리셋에서 삭제합니다. 영양제 SKU도 함께 삭제됩니다.`).join('\n');
-  return await showConfirmModal({title:'생산단위 삭제',message:`${message}\n진행하시겠습니까?`,confirmText:'삭제',danger:true}) ? summaries : false;
+function loadLinkedSupplementTypes(command, recipeId) {
+  return command.getDocs(query(collection(db, 'supplementTypes'), where('recipeId', '==', recipeId)));
 }
 
 function bindRecipeListEvents() {
@@ -488,23 +457,19 @@ function bindRecipeListEvents() {
       const previousActive = recipe?.active !== false;
       try {
         await runRecipeCommand(async command=>{
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'recipes', id), {
-          active,
-          updatedAt: new Date(),
+        const skuSnap = await loadLinkedSupplementTypes(command, id);
+        await updateCurrentRecipe(command, id, (tx, ref, current) => {
+          tx.update(ref, { active, updatedAt: new Date() });
+          for (const sku of skuSnap.docs) {
+            const skuActive = active && current.usesSupplement !== false
+              && (current.unitPresets || []).includes(sku.data().unit);
+            if (sku.data().active !== skuActive) {
+              tx.update(doc(db, 'supplementTypes', sku.id), {
+                active: skuActive, updatedAt: new Date(), updatedBy: currentUser?.uid || null,
+              });
+            }
+          }
         });
-        const skuSnap = await command.getDocs(query(
-          collection(db, 'supplementTypes'),
-          where('recipeId', '==', id)
-        ));
-        skuSnap.docs.forEach(skuDoc => {
-          batch.update(doc(db, 'supplementTypes', skuDoc.id), {
-            active,
-            updatedAt: new Date(),
-            updatedBy: currentUser?.uid || null,
-          });
-        });
-        await command.commit(batch,{targets:[doc(db,'recipes',id)]});
         if (recipe) recipe.active = active;
         if (previousActive !== active) {
           await recordActivity({
@@ -736,7 +701,7 @@ function showRecipeDetail(recipe) {
               <input type="checkbox" id="recipeUsesSupplement" ${recipe?.usesSupplement === false ? '' : 'checked'}>
               <span>영양제 사용</span>
             </label>
-            <p class="hint-text" style="margin-top:4px;">체크 해제 시 이 레시피는 영양제 SKU·자동차감을 쓰지 않습니다 (예: 텐더동결).</p>
+            <p class="hint-text" style="margin-top:4px;">체크를 해제하면 새 생산에서 영양제를 차감하지 않습니다. 생산단위와 기존 재고·차감 이력은 보존됩니다.</p>
           </div>
         </div>
         ${renderProductionMethodsSection(recipe?.category)}
@@ -1151,7 +1116,6 @@ function getIngredients() {
 
 async function saveRecipe(id) {return runRecipeCommand(command=>saveRecipeWithCommand(id,command)).catch(()=>{});}
 async function saveRecipeWithCommand(id, command) {
-  const {getDoc}=command;
   if (currentUserRole !== 'admin' && currentUserRole !== 'office') {
     alert('레시피 저장은 대표/사무실 계정만 가능합니다.');
     return;
@@ -1187,7 +1151,6 @@ async function saveRecipeWithCommand(id, command) {
   };
 
   // 영양제 미사용 레시피는 supplementType을 만들지 않음 (예: 텐더동결).
-  // toggle을 끄면 supplementUnits=[] → 기존 SKU/재고/이력이 removedUnits로 정리됨.
   const supplementUnits = usesSupplement ? data.unitPresets : [];
   if(supplementUnits.length>12){
     alert('영양제 생산단위는 한 레시피에 최대 12개까지 등록할 수 있습니다. 관리자에게 문의해주세요.');
@@ -1226,64 +1189,43 @@ async function saveRecipeWithCommand(id, command) {
 
   try {
     if (id) {
-      const removedUnits = previousUnitPresets.filter(unit => !supplementUnits.includes(unit));
-      const deleteSummaries = await confirmSupplementPresetDeletion({ id, ...existingRecipe }, removedUnits,command);
-      if (deleteSummaries === false) {
+      const removedUnits = previousUnitPresets.filter(unit => !data.unitPresets.includes(unit));
+      if (!await confirmSupplementPresetDeletion(existingRecipe, removedUnits, command)) {
         currentUnitPresets = [...previousUnitPresets];
         refreshUnitPresetChips();
         return;
       }
 
-      const existingSkuStates = await Promise.all(supplementUnits.map(async (unit) => {
-        const supplementTypeId = makeSupplementId(id, unit);
-        const [typeSnap, stockSnap] = await Promise.all([
-          getDoc(doc(db, 'supplementTypes', supplementTypeId)),
-          getDoc(doc(db, 'supplementStock', supplementTypeId)),
-        ]);
-        return { unit, supplementTypeId, hasType: typeSnap.exists(), hasStock: stockSnap.exists() };
-      }));
-      const existingSkuStateMap = new Map(existingSkuStates.map(s => [s.unit, s]));
-
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'recipes', id), data);
-      addConversionHistoryToBatch(batch, id, conversionChanges);
-
-      const deleteSummaryMap = new Map((Array.isArray(deleteSummaries) ? deleteSummaries : []).map(s => [s.unit, s]));
-      supplementUnits.forEach((unit, idx) => {
-        const supplementTypeId = makeSupplementId(id, unit);
-        const baseDoc = getSupplementBaseDoc(id, data, unit, idx);
-        const skuState = existingSkuStateMap.get(unit);
-        if (previousUnitPresets.includes(unit) && skuState?.hasType) {
-          batch.update(doc(db, 'supplementTypes', supplementTypeId), baseDoc);
-        } else {
-          batch.set(doc(db, 'supplementTypes', supplementTypeId), {
-            id: supplementTypeId,
-            ...baseDoc,
-            createdAt: new Date(),
-            createdBy: currentUser?.uid || null,
-          });
+      const linkedTypes = usesSupplement ? [] : (await loadLinkedSupplementTypes(command, id)).docs;
+      await updateCurrentRecipe(command, id, async (tx, ref) => {
+        const skuStates = await Promise.all(supplementUnits.map(async unit => {
+          const skuId = makeSupplementId(id, unit);
+          const typeRef = doc(db, 'supplementTypes', skuId);
+          const stockRef = doc(db, 'supplementStock', skuId);
+          const [type, stock] = await Promise.all([tx.get(typeRef), tx.get(stockRef)]);
+          return { skuId, typeRef, stockRef, typeExists: type.exists(), stockExists: stock.exists() };
+        }));
+        tx.update(ref, data);
+        addConversionHistoryToBatch(tx, id, conversionChanges);
+        for (const sku of linkedTypes) {
+          if (sku.data().active !== false) {
+            tx.update(doc(db, 'supplementTypes', sku.id), {
+              active: false, updatedAt: new Date(), updatedBy: currentUser?.uid || null,
+            });
+          }
         }
-        if (!skuState?.hasStock) {
-          batch.set(doc(db, 'supplementStock', supplementTypeId), {
-            id: supplementTypeId,
-            supplementTypeId,
-            currentQty: 0,
-            updatedAt: new Date(),
-          });
-        }
-      });
-
-      removedUnits.forEach(unit => {
-        const summary = deleteSummaryMap.get(unit);
-        const supplementTypeId = makeSupplementId(id, unit);
-        batch.delete(doc(db, 'supplementTypes', supplementTypeId));
-        batch.delete(doc(db, 'supplementStock', supplementTypeId));
-        (summary?.logDocs || []).forEach(logDoc => {
-          batch.delete(doc(db, 'supplementLogs', logDoc.id));
+        skuStates.forEach(({skuId, typeRef, stockRef, typeExists, stockExists}, index) => {
+          const baseDoc = getSupplementBaseDoc(id, data, supplementUnits[index], index);
+          if (typeExists) {
+            tx.update(typeRef, baseDoc);
+          } else {
+            tx.set(typeRef, {id: skuId, ...baseDoc, createdAt: new Date(), createdBy: currentUser?.uid || null});
+          }
+          if (!stockExists) {
+            tx.set(stockRef, {id: skuId, supplementTypeId: skuId, currentQty: 0, updatedAt: new Date()});
+          }
         });
       });
-
-      await command.commit(batch,{targets:[doc(db,'recipes',id)]});
       if(!command.isCurrent())return;
       selectedRecipeId = id;
     } else {

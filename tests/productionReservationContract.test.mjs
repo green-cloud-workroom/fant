@@ -59,3 +59,24 @@ test('orphan active SKU outside recipe presets cannot be reserved',async()=>{
     assert.equal(e.state.commits.length,0);
   }finally{await e.cleanup();}
 });
+
+
+test('new production with supplements off needs no SKU and cancelling it makes no stock movement',async()=>{
+  const e=await setup();try{
+    e.state.rows.recipes[0].usesSupplement=false;
+    e.state.rows.supplementTypes=[];e.state.rows.supplementStock=[];
+    e.state.rows.supplementLogs=[];e.state.rows.productions=[];e.state.rows.supplementContractProofs=[];
+    trustSupplementReservationFixture(e);
+    await e.page.renderProduction({force:true});
+    await e.page.showProductionForm();
+    e.fill('#pf_recipe','r1');await e.fire('#pf_recipe','change');
+    e.fill('#pf_qty_select','1');await e.fire('#btnSaveProduction');
+    assert.equal(e.state.rows.productions.length,1,e.alerts.join('\n'));
+    assert.equal(e.state.rows.productions[0].supplementReservation.quantity,0);
+    assert.equal(e.state.rows.supplementLogs.length,0);
+    await e.fire('.card-del');
+    assert.equal(e.state.rows.productions[0].status,'deleted',e.alerts.join('\n'));
+    assert.equal(e.state.rows.supplementLogs.length,0);
+    assert.equal(e.state.rows.supplementStock.length,0);
+  }finally{await e.cleanup();}
+});

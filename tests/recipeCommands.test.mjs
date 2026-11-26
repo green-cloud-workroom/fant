@@ -41,3 +41,17 @@ test('changed displayed recipe aborts the real save handler before a batch is se
 test('recipe refuses more than twelve supplement presets before publishing any write',async()=>{
   const e=await setup({units:Array.from({length:13},(_,i)=>i+1)});await e.save();assert.equal(e.state.commits.length,0);assert.match(e.alerts.at(-1),/최대 12개/);
 });
+
+
+test('reenabling an existing SKU keeps its creation metadata, balance and history',async()=>{
+  const e=await setup({oldUnits:[],units:[1,2]});
+  Object.assign(e.state.rows.supplementTypes[0],{active:false,createdBy:'original',custom:'kept'});
+  e.state.rows.supplementLogs=[{id:'previous',supplementTypeId:'r1_1',qty:-1}];
+  await e.save();
+  const sku=e.state.rows.supplementTypes.find(row=>row.id==='r1_1');
+  assert.equal(sku.active,true);
+  assert.equal(sku.createdBy,'original');
+  assert.equal(sku.custom,'kept');
+  assert.deepEqual(e.state.rows.supplementStock.map(row=>row.currentQty),[37,0]);
+  assert.deepEqual(e.state.rows.supplementLogs.map(row=>row.id),['previous']);
+});

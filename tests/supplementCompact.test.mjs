@@ -26,13 +26,17 @@ for(const role of ['office','production'])test(`stock workspace retains inactive
  const e=await pageEnvironment('supplement',{role});
  try{
   e.state.rows.supplementTypes[1].active=false;
+  e.state.rows.supplementStock[1].currentQty=0;
   await e.page.renderSupplement();
   assert.equal(e.document.querySelectorAll('.supplement-work-table tbody tr').length,2);
   assert.equal(e.document.querySelectorAll('.supplement-action-in').length,1);
   assert.equal(e.document.querySelectorAll('.supplement-action-adjust').length,role==='office'?1:0);
-  e.fill('#supplementFilter','danger');await e.fire('#supplementFilter','change');
-  assert.equal(e.document.querySelectorAll('.supplement-work-table tbody tr').length,1);
-  assert.equal(e.document.querySelectorAll('.supplement-action-in').length,0);
+  for (const filter of ['danger', 'warning']) {
+    e.fill('#supplementFilter',filter);await e.fire('#supplementFilter','change');
+    assert.equal(e.document.querySelectorAll('.supplement-row--inactive').length,0);
+  }
+  e.fill('#supplementFilter','all');await e.fire('#supplementFilter','change');
+  assert.equal(e.document.querySelectorAll('.supplement-row--inactive').length,1);
   assert.equal(e.state.commits.length,0);
  }finally{await e.cleanup();}
 });

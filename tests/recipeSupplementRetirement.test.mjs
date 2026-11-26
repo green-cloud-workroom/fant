@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {pageEnvironment} from './helpers/pageDom.mjs';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { environment } from './helpers/modules.mjs';
@@ -37,7 +38,7 @@ async function setup({ units = [1], oldUnits = [1], stockQty = 0,
     command.isCurrent = () => false;
     return fn(command);
   });
-  return {e,alerts,save:()=>call(c=>page.saveRecipeWithCommand('r1',c)),
+  return {e,alerts,save:(id='r1')=>call(c=>page.saveRecipeWithCommand(id,c)),
     remove:()=>call(c=>page.deleteRecipeWithCommand(recipe,c))};
 }
 
@@ -81,4 +82,68 @@ test('newly introduced preset still creates zero stock', async () => {
   await save();
   assert.equal(e.state.commits.length,1);
   assert.equal(e.state.rows.supplementStock.find(row=>row.id==='r1_1').currentQty,0);
+});
+
+test('turning supplements off preserves presets, existing stock, logs and production records', async () => {
+  const {e,save,alerts} = await setup({units:[1,2], oldUnits:[1], stockQty:17, withLog:true, withProduction:true});
+  const before = JSON.stringify([e.state.rows.supplementStock, e.state.rows.supplementLogs, e.state.rows.productions]);
+  e.nodes.recipeUsesSupplement.checked = false;
+  await save();
+  assert.equal(e.state.commits.length, 1, alerts.join('\n'));
+  assert.equal(e.state.rows.recipes[0].usesSupplement, false);
+  assert.deepEqual(Array.from(e.state.rows.recipes[0].unitPresets), [1,2]);
+  assert.deepEqual(e.state.rows.supplementTypes.map(sku=>[sku.id,sku.active]), [['r1_1',false]]);
+  assert.equal(JSON.stringify([e.state.rows.supplementStock, e.state.rows.supplementLogs, e.state.rows.productions]), before);
+});
+
+test('unchecked new recipe and subsequent unchecked saves require no supplement documents', async () => {
+  for (const id of [null, 'r1']) {
+    const {e,save,alerts} = await setup({units:[1], oldUnits:[1], withType:false, withStock:false});
+    e.nodes.recipeUsesSupplement.checked = false;
+    await save(id);
+    assert.equal(e.state.commits.length, 1, alerts.join('\n'));
+    const recipe = e.state.rows.recipes.find(row=>row.name==='changed');
+    assert.deepEqual(Array.from(recipe.unitPresets), [1]);
+    assert.equal(recipe.usesSupplement,false);
+    assert.equal(e.state.rows.supplementTypes.length,0);
+    assert.equal(e.state.rows.supplementStock.length,0);
+  }
+});
+
+test('switching supplements off does not bypass a real preset deletion guard', async () => {
+  const {e,save,alerts} = await setup({units:[], oldUnits:[1], stockQty:0});
+  e.nodes.recipeUsesSupplement.checked = false;
+  await save();
+  assert.equal(e.state.commits.length, 0);
+  assert.match(alerts.at(-1), /생산단위를 삭제할 수 없습니다/);
+});
+
+test('recipe activation and later supplement re-enabling respect the current presets', async () => {
+  const e = await pageEnvironment('recipe', {instrument:'\nexport {showRecipeDetail};'});
+  try {
+    const recipe = e.state.rows.recipes[0];
+    Object.assign(recipe,{category:'freezeDry',usesSupplement:true});
+    e.state.rows.supplementTypes[0].createdBy='original';
+    e.state.rows.supplementTypes.push({id:'r1_99',recipeId:'r1',unit:99,active:true});
+    const before = JSON.stringify(e.state.rows.supplementStock);
+    await e.page.renderRecipe();
+    e.page.showRecipeDetail(recipe);
+    e.document.querySelector('#recipeUsesSupplement').checked=false;
+    await e.fire('#btnSaveRecipe');
+    assert.equal(e.state.rows.recipes[0].usesSupplement,false,e.alerts.join('\n'));
+    for (const active of [false,true]) {
+      const toggle=e.document.querySelector('.recipe-active-toggle[data-id="r1"]');
+      toggle.checked=active;
+      await e.fire(toggle,'change');
+      assert.equal(e.state.rows.recipes[0].active,active,e.alerts.join('\n'));
+      assert.ok(e.state.rows.supplementTypes.every(sku=>sku.active===false));
+    }
+    e.page.showRecipeDetail(e.state.rows.recipes[0]);
+    e.document.querySelector('#recipeUsesSupplement').checked=true;
+    await e.fire('#btnSaveRecipe');
+    assert.equal(e.state.rows.recipes[0].usesSupplement,true,e.alerts.join('\n'));
+    assert.deepEqual(e.state.rows.supplementTypes.map(sku=>sku.active),[true,true,false]);
+    assert.equal(e.state.rows.supplementTypes[0].createdBy,'original');
+    assert.equal(JSON.stringify(e.state.rows.supplementStock),before);
+  } finally {await e.cleanup();}
 });

@@ -178,7 +178,7 @@ function getSupplementName(typeId) {
 
 function getFilteredSupplementTypes() {
   return supplementTypes.filter(type => {
-    if (type.active === false) return true;
+    if (type.active === false) return supplementFilter === 'all';
     const qty = getStockQty(type.id);
     if (supplementFilter === 'warning') return qty < supplementThresholdYellow;
     if (supplementFilter === 'danger') return qty < supplementThresholdRed;
