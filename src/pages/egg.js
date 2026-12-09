@@ -5,6 +5,8 @@ import {movementLabel,movementReason} from '../services/manualMovementLogic.js';
 import {currentUser} from '../app.js';
 import {movementFields,bindMovementForm,readMovementForm} from '../utils/movementForm.js';
 import {saveManualMovement} from '../services/manualMovements.js';
+import {ADJUST_DIRECTION_OPTIONS,ADJUST_QTY_ATTRS,readAdjustQuantity,readAdjustDirection,bindAdjustPreview} from '../utils/adjustInput.js';
+import {cancelledSourceIds,undoCell,undoModalHtml,undoPlan,readUndoForm} from '../utils/movementUndo.js';
 import { registerCloseModal } from '../utils/modalManager.js';
 import { checkQuantityBeforeSave } from '../services/statsAutomationRuntime.js';
 import { db } from '../firebase.js';
@@ -22,10 +24,10 @@ import {getPageContext,registerPageCleanup} from '../utils/pageLifecycle.js';
 import {canLeavePage,markFieldsSaved} from '../utils/formDraft.js';
 const eggResource=pageResource('egg');
 
-async function saveEggChange(previous,patch,log=null,activity=null,date=null,selection=null) {
+async function saveEggChange(previous,patch,log=null,activity=null,date=null,selection=null,movementOptions={}) {
   return withReadCommand(eggResource,async command=>{
     if(date && await blockIfClosed(date,command))return false;
-    if(log){await saveManualMovement({db,command,name:'eggLogs',stockId:'global',log,selection,expectedBefore:Number(previous.currentQty||0),uid:currentUser?.uid||null});}
+    if(log){await saveManualMovement({db,command,name:'eggLogs',stockId:'global',log,selection,expectedBefore:Number(previous.currentQty||0),uid:currentUser?.uid||null,...movementOptions});}
     else {
     const stockRef=doc(db,'eggStock','global'),logRef=log?doc(collection(db,'eggLogs')):null;
     await command.transaction(db,async transaction=>{
@@ -79,6 +81,7 @@ function renderEggLayout(eggStock, logs) {
   const fifo = eggFifoExpanded ? buildEggFifoBreakdown(eggFifoLogs, currentQty) : null;
   const recentLogs = sortEggLogsDesc(logs).slice(0, 50);
   const todayLogs = recentLogs.filter(log=>log.date===getToday());
+  const cancelled = cancelledSourceIds(logs);
 
   content.innerHTML = `
     <div class="page-wrap egg-page egg-workspace-page">
@@ -105,7 +108,7 @@ function renderEggLayout(eggStock, logs) {
       <div id="eggFifoHost" ${eggFifoExpanded?'':'hidden'}>${eggFifoExpanded ? renderEggFifoPanel(fifo, currentQty) : ''}</div>
       <section class="egg-today-card" aria-label="오늘 계란 기록">
         <div class="egg-record-heading"><h3>오늘 기록</h3><span>최근 50건 중 오늘 날짜 기록 ${todayLogs.length}건</span><div id="eggTodayPaging"></div></div>
-        <div class="table-wrap"><table class="data-table egg-today-table"><thead><tr><th>구분</th><th>수량(개)</th><th>변경 전 → 후</th><th>담당자</th><th>비고</th></tr></thead><tbody id="eggTodayRows"></tbody></table></div>
+        <div class="table-wrap"><table class="data-table egg-today-table"><thead><tr><th>구분</th><th>수량(개)</th><th>변경 전 → 후</th><th>담당자</th><th>비고</th><th>되돌리기</th></tr></thead><tbody id="eggTodayRows"></tbody></table></div>
       </section>
       <details class="egg-history-card">
         <summary>입출고 이력 <span>최근 ${recentLogs.length}건 · 펼쳐보기</span></summary>
@@ -120,10 +123,11 @@ function renderEggLayout(eggStock, logs) {
                 <th>변경 후</th>
                 <th>담당자</th>
                 <th>비고</th>
+                <th>되돌리기</th>
               </tr>
             </thead>
             <tbody>
-              ${recentLogs.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#aaa;padding:20px;">이력 없음</td></tr>` :
+              ${recentLogs.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:#aaa;padding:20px;">이력 없음</td></tr>` :
                 recentLogs.map(l => `
                   <tr>
                     <td>${escapeHtml(l.date || '-')}</td>
@@ -139,6 +143,7 @@ function renderEggLayout(eggStock, logs) {
                     <td>${escapeHtml(l.after ?? '-')}</td>
                     <td>${escapeHtml(l.staffName || '-')}</td>
                     <td>${escapeHtml(movementNote(l.note || l.reason || '-', 'eggLogs', logs, row => row.type === 'in' ? '입고' : row.type === 'out' ? '출고' : '수동조정'))}</td>
+                    <td>${undoCell(l,cancelled)}</td>
                   </tr>
                 `).join('')}
             </tbody>
@@ -148,14 +153,19 @@ function renderEggLayout(eggStock, logs) {
     </div>
   `;
 
-  renderEggEntry(eggStock);
-  renderEggTodayRecords(todayLogs,logs);
   const openDialog=async callback=>{
     const page=getPageContext();
     if(!await canLeavePage() || page&&!page.isCurrent())return;
     renderEggEntry(eggStock);
     callback();
   };
+  const onUndo=id=>{
+    const row=recentLogs.find(log=>log.id===id);
+    if(row)return openDialog(()=>showEggUndoModal(row,eggStock));
+  };
+  renderEggEntry(eggStock);
+  renderEggTodayRecords(todayLogs,logs,cancelled,onUndo);
+  bindUndoButtons(content.querySelector('.egg-history-table'),onUndo);
   document.getElementById('btnEggIn').addEventListener('click', () => openDialog(()=>showEggModal('in', eggStock)));
   document.getElementById('btnEggOut').addEventListener('click', () => openDialog(()=>showEggModal('out', eggStock)));
   document.getElementById('btnAdjustEgg').addEventListener('click', () => openDialog(()=>showEggAdjustModal(eggStock)));
@@ -186,7 +196,12 @@ function renderEggLayout(eggStock, logs) {
   });
 }
 
-function renderEggTodayRecords(todayLogs,logs) {
+function bindUndoButtons(host,onUndo) {
+  if(!host||!onUndo)return;
+  for(const button of host.querySelectorAll('[data-undo-id]'))button.addEventListener('click',()=>onUndo(button.dataset.undoId));
+}
+
+function renderEggTodayRecords(todayLogs,logs,cancelled=cancelledSourceIds(logs),onUndo=null) {
   let page=0;
   const draw=()=>{
     document.getElementById('eggTodayRows').innerHTML=todayLogs.length?todayLogs.slice(page*5,page*5+5).map(log=>`<tr>
@@ -194,7 +209,9 @@ function renderEggTodayRecords(todayLogs,logs) {
       <td class="stock-quantity--${log.qty>0?'increase':log.qty<0?'decrease':'zero'}">${log.qty>0?'+':''}${escapeHtml(log.qty)}</td>
       <td>${escapeHtml(log.before??'-')} → <b>${escapeHtml(log.after??'-')}</b></td>
       <td>${escapeHtml(log.staffName||'-')}</td><td>${escapeHtml(movementNote(log.note||log.reason||'-','eggLogs',logs,row=>row.type==='in'?'입고':row.type==='out'?'출고':'수동조정'))}</td>
-    </tr>`).join(''):'<tr><td colspan="5" class="egg-empty-records">최근 조회한 이력에 오늘 기록이 없습니다.</td></tr>';
+      <td>${undoCell(log,cancelled)}</td>
+    </tr>`).join(''):'<tr><td colspan="6" class="egg-empty-records">최근 조회한 이력에 오늘 기록이 없습니다.</td></tr>';
+    bindUndoButtons(document.getElementById('eggTodayRows'),onUndo);
     const pager=document.getElementById('eggTodayPaging');
     pager.innerHTML=todayLogs.length>5?`<button type="button" class="btn-secondary" data-egg-prev ${page===0?'disabled':''}>이전</button><span>${page+1} / ${Math.ceil(todayLogs.length/5)}</span><button type="button" class="btn-secondary" data-egg-next ${(page+1)*5>=todayLogs.length?'disabled':''}>다음</button>`:'';
     pager.querySelector('[data-egg-prev]')?.addEventListener('click',()=>{page--;draw();});
@@ -260,10 +277,13 @@ function renderEggEntry(eggStock) {
 function buildEggFifoBreakdown(logs, currentQty) {
   const lots = [];
   let unallocatedOutQty = 0;
+  // An undone record and its 오입력 취소 net to zero; leave both out so no phantom lot remains.
+  const cancelled = cancelledSourceIds(logs);
 
   for (const log of sortEggLogsAsc(logs)) {
     const qty = Number(log.qty || 0);
     if (!qty) continue;
+    if (cancelled.has(log.id) || (log.manualMovement?.kind === 'cancel' && cancelled.has(log.manualMovement.cancelOf))) continue;
 
     if (log.type === 'in' || (log.type === 'adjust' && qty > 0)) {
       lots.push({
@@ -529,17 +549,15 @@ function showEggAdjustModal(eggStock) {
     <p style="font-size:12px;color:#888;margin-bottom:16px;">현재 재고: ${escapeHtml(eggStock.currentQty)}개</p>
     <div class="form-row">
       <div class="form-group">
-        <label>조정 유형</label>
-        <select id="m_adjustType">
-          <option value="plus">+ 증가</option>
-          <option value="minus">- 감소</option>
-        </select>
+        <label for="m_adjustType">조정 유형 *</label>
+        <select id="m_adjustType">${ADJUST_DIRECTION_OPTIONS}</select>
       </div>
       <div class="form-group">
-        <label>조정량(개) *</label>
-        <input type="number" id="m_qty" placeholder="개수" />
+        <label for="m_qty">조정량(개) *</label>
+        <input type="number" id="m_qty" ${ADJUST_QTY_ATTRS} placeholder="부호 없이 개수만" />
       </div>
     </div>
+    <p id="m_adjustPreview" style="font-size:13px;margin:-4px 0 12px;" aria-live="polite"></p>
     <div class="form-group">
       <label>사유 *</label>
       <input type="text" id="m_reason" placeholder="조정 사유" />
@@ -557,16 +575,23 @@ function showEggAdjustModal(eggStock) {
     </div>
   `);
 
-  const getMovement=bindMovementForm({db,name:'eggLogs',filter:{},onCancel:delta=>{document.getElementById('m_qty').value=Math.abs(delta);const direction=document.getElementById('m_adjustType');if(direction)direction.value=delta>0?'plus':'minus';},reasonInput:document.getElementById('m_reason')});
+  let refreshPreview=()=>{};
+  const getMovement=bindMovementForm({db,name:'eggLogs',filter:{},onCancel:delta=>{document.getElementById('m_qty').value=Math.abs(delta);const direction=document.getElementById('m_adjustType');if(direction)direction.value=delta>0?'plus':'minus';refreshPreview();},reasonInput:document.getElementById('m_reason')});
+  refreshPreview=bindAdjustPreview({host:document.getElementById('m_adjustPreview'),currentQty:eggStock.currentQty,unit:'개',
+    kindSelect:document.getElementById('movement_kind'),directionSelect:document.getElementById('m_adjustType'),qtyInput:document.getElementById('m_qty')});
   document.getElementById('btnSaveAdjust').addEventListener('click', () => runEggSave(async () => {
     const page=getPageContext();
     const selection=readMovementForm(getMovement);if(!selection)return;
-    const type = document.getElementById('m_adjustType').value;
-    const qty = parseInt(document.getElementById('m_qty').value);
+    const type = readAdjustDirection(document.getElementById('m_adjustType').value);
+    const rawQty = document.getElementById('m_qty').value;
     const reason = selection.reason;
     const staff = document.getElementById('m_staff').value;
 
-    if (!qty || !staff) { alert('조정량과 담당자는 필수입니다.'); return; }
+    if (!type) { alert('조정 유형(증가·감소)을 선택해주세요.'); return; }
+    const amount = readAdjustQuantity(rawQty);
+    if (amount.error) { alert(amount.error); return; }
+    const qty = amount.qty;
+    if (!staff) { alert('담당자는 필수입니다.'); return; }
     const today = getToday();
     if (await blockIfClosed(today)) return;
 
@@ -611,11 +636,37 @@ function showEggAdjustModal(eggStock) {
       },
     };
 
-    if(!await saveEggChange(eggStock,patch,log,activity,today,selection))return;
+    if(!await saveEggChange(eggStock,patch,log,activity,today,selection,{intendedDirection:type,enteredInput:rawQty}))return;
     if(page&&!page.isCurrent())return;
     closeModal();
     await renderEgg({force:true});
     showStatus('조정 완료!');
+  }));
+}
+
+function showEggUndoModal(row,eggStock) {
+  const label=movementLabel(row,row.type==='in'?'입고':row.type==='out'?'출고':'수동조정');
+  showModal(undoModalHtml({row,label,unit:'개',currentQty:eggStock.currentQty,staffOptions:getStaffOptions(['senior','office'])}));
+  const button=document.getElementById('btnConfirmUndo');
+  let saving=false;
+  button.addEventListener('click',()=>runEggSave(async()=>{
+    if(saving)return;
+    const page=getPageContext();
+    const form=readUndoForm();if(!form)return;
+    const plan=undoPlan(row,eggStock.currentQty);
+    if(!plan.valid){alert('되돌리면 재고가 음수가 되어 되돌릴 수 없습니다.');return;}
+    const today=getToday();
+    saving=true;button.disabled=true;
+    try{
+      if(await blockIfClosed(today))return;
+      const log={date:today,timestamp:new Date(),type:'adjust',qty:plan.delta,before:plan.current,after:plan.after,staffName:form.staff,reason:form.reason};
+      const selection={kind:'cancel',reason:movementReason('cancel',form.reason),cancelOf:row.id,operationId:doc(collection(db,'eggLogs')).id};
+      if(!await saveEggChange(eggStock,{currentQty:plan.after,minimumQty:eggStock.minimumQty,updatedAt:new Date()},log,null,today,selection))return;
+      if(page&&!page.isCurrent())return;
+      closeModal();
+      await renderEgg({force:true});
+      showStatus('되돌리기 완료!');
+    }finally{saving=false;if(button.isConnected)button.disabled=false;}
   }));
 }
 

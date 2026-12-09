@@ -17,7 +17,7 @@ test('production-role bag adjustment stores raw reason and admin history display
  const e=await pageEnvironment('bag',{role:'production',instrument:'\nexport {showBagAdjustModal};'});
  try{await e.page.renderBag();e.page.showBagAdjustModal(e.state.rows.bagTypes[0]);e.fill('#m_qty','2');e.fill('#m_reason',attackText);e.fill('#m_staff','담당');
   if(!e.document.querySelector('#m_staff option[value="담당"]')){const o=e.document.createElement('option');o.value='담당';o.textContent='담당';e.document.querySelector('#m_staff').append(o);e.fill('#m_staff','담당');}
-  e.fill('#movement_kind','reconciliation');await e.fire('#movement_kind','change');await e.fire('#btnSaveAdjust');assert.equal((e.state.rows.bagLogs||[]).at(-1)?.reason,attackText,e.alerts.join('\n'));assert.equal(e.state.rows.bagTypes[0].currentQty,102);
+  e.fill('#movement_kind','reconciliation');await e.fire('#movement_kind','change');e.fill('#m_adjustType','plus');await e.fire('#btnSaveAdjust');assert.equal((e.state.rows.bagLogs||[]).at(-1)?.reason,attackText,e.alerts.join('\n'));assert.equal(e.state.rows.bagTypes[0].currentQty,102);
   const higher=await pageEnvironment('bag',{role:'admin',instrument:'\nexport async function __showBagHistory(id){selectedBagId=id;await showBagDetail(bagTypes.find(b=>b.id===id));}'});try{higher.state.rows.bagTypes=structuredClone(e.state.rows.bagTypes);higher.state.rows.bagLogs=structuredClone(e.state.rows.bagLogs);await higher.page.renderBag();await higher.page.__showBagHistory('b1');assert.equal(higher.document.querySelector('img'),null);assert.ok(higher.document.querySelector('#bagDetail').textContent.includes(attackText));}finally{await higher.cleanup();}
  }finally{await e.cleanup();}
 });

@@ -36,7 +36,10 @@ export async function listCancellationSources(db,name,filter) {
   return rows.filter(r=>cancellableMovement(r)&&!cancelled.has(r.id)).sort((a,b)=>(b.date||'').localeCompare(a.date||'')||a.id.localeCompare(b.id));
 }
 
-export async function saveManualMovement({db,command,name,stockId,log,selection,stockData=null,expectedBefore,uid=null,scheduleChange=null,activity=null,supplementName=null,extraWrites=null}) {
+// intendedDirection/enteredInput are optional: screens with a separate 증가/감소 select pass
+// the chosen direction and the raw quantity text so a sign that contradicts the choice is
+// refused here, and the original input stays on the record for later review.
+export async function saveManualMovement({db,command,name,stockId,log,selection,stockData=null,expectedBefore,uid=null,scheduleChange=null,activity=null,supplementName=null,extraWrites=null,intendedDirection=null,enteredInput=null}) {
   const spec=specs[name],kind=selection?.kind;
   if (!spec||!MOVEMENT_LABELS[kind]||!selection?.operationId||!log.date||!Number.isFinite(movementAmount(log))||movementAmount(log)===0
     ||!(log.staff||log.staffName))throw Error('처리 구분·수량·날짜·담당자를 확인해주세요.');
@@ -50,6 +53,9 @@ export async function saveManualMovement({db,command,name,stockId,log,selection,
   if(!stockId||(identityKey&&log[identityKey]!==stockId)||name==='eggLogs'&&stockId!=='global')throw Error('재고와 기록의 품목 연결이 일치하지 않습니다.');
   if(['bagLogs','eggLogs','supplementLogs','frozenPanLogs'].includes(name)&&!Number.isInteger(entered))throw Error('수량은 정수로 입력해주세요.');
   if (kind==='receipt'&&entered<=0||kind==='usage'&&entered>=0)throw Error('실제 입고는 증가, 사용은 감소 수량으로 입력해주세요.');
+  if(intendedDirection!==null&&!['plus','minus'].includes(intendedDirection))throw Error('조정 유형(증가·감소)을 선택해주세요.');
+  if(intendedDirection!==null&&kind!=='cancel'&&Math.sign(entered)!==(intendedDirection==='plus'?1:-1))
+    throw Error('선택한 조정 유형(증가·감소)과 저장할 수량의 방향이 다릅니다. 수량은 + - 부호 없이 입력해주세요.');
   const sourceRef=kind==='cancel'?doc(db,name,selection.cancelOf||'__missing__'):null;
   if (kind==='cancel'&&!selection.cancelOf)throw Error('취소할 원본을 선택해주세요.');
   const logRef=doc(db,name,kind==='cancel'?'cancel_v1_'+selection.cancelOf:selection.operationId);
@@ -137,7 +143,8 @@ export async function saveManualMovement({db,command,name,stockId,log,selection,
     if(name==='supplementLogs' && (!Number.isSafeInteger(delta)||!Number.isSafeInteger(after)))throw Error('영양제 이동 수량이 안전한 정수 범위를 벗어났습니다.');
     if(!Number.isFinite(after)||after<0)throw Error('처리 후 재고가 음수입니다. 이미 사용한 입고는 전량 취소할 수 없습니다.');
     const metadata={version:1,kind,reason,enteredAmount:kind==='cancel'?delta:entered,operationId:selection.operationId,
-      cancelOf:kind==='cancel'?selection.cancelOf:null,originalKind,changesStock:kind!=='test',scheduleId:scheduleChange?.id||sourceScheduleId};
+      cancelOf:kind==='cancel'?selection.cancelOf:null,originalKind,changesStock:kind!=='test',scheduleId:scheduleChange?.id||sourceScheduleId,
+      ...(intendedDirection!==null?{intendedDirection}:{}),...(enteredInput!==null?{enteredInput:String(enteredInput).slice(0,40)}:{})};
     const value={...log,reason:kind==='cancel'?`${reason} · 취소 원본: ${name}/${selection.cancelOf}`:reason,
       // Preserve the existing raw-receipt follow-up contract. Test records must
       // never enter the real-time adjustment enrichment handler.

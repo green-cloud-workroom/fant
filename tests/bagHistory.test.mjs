@@ -19,7 +19,7 @@ test('bag cancel rendering escapes text and adds no read for missing originals',
  try {
   e.state.rows.bagLogs=[{id:'c',bagTypeId:'b1',timestamp:3,date:e.today,qty:1,type:'adjust',reason:'<img src=x onerror=alert(1)> · 취소 원본: bagLogs/old'}];
   await e.page.renderBag();
-  const cell=e.document.querySelector('tbody tr td:last-child');
+  const cell=e.document.querySelector('tbody tr td.bag-note');
   assert.match(cell.textContent,/취소 원본: 이전 이력/);assert.equal(cell.querySelector('img'),null);
   assert.equal(e.state.reads.filter(r=>r.path==='bagLogs').length,1);assert.equal(e.state.writes.length,0);
  }finally{await e.cleanup();}

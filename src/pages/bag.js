@@ -2,9 +2,11 @@ import {staffError} from '../utils/staffText.js';
 import {movementNote} from '../utils/movementNote.js';
 import {escapeHtml} from '../utils/html.js';
 import {showStatus} from '../utils/statusToast.js';
-import {movementLabel} from '../services/manualMovementLogic.js';
+import {movementLabel,movementReason} from '../services/manualMovementLogic.js';
 import {movementFields,bindMovementForm,readMovementForm} from '../utils/movementForm.js';
 import {saveManualMovement} from '../services/manualMovements.js';
+import {ADJUST_DIRECTION_OPTIONS,ADJUST_QTY_ATTRS,readAdjustQuantity,readAdjustDirection,bindAdjustPreview} from '../utils/adjustInput.js';
+import {cancelledSourceIds,undoCell,undoModalHtml,undoPlan,readUndoForm} from '../utils/movementUndo.js';
 import { registerCloseModal } from '../utils/modalManager.js';
 import { checkQuantityBeforeSave } from '../services/statsAutomationRuntime.js';
 import { db } from '../firebase.js';
@@ -28,10 +30,10 @@ async function runBagCommand(callback,roles=['admin','office']) {
   try{return await withReadCommand(bagResource,command=>{command.isCurrent=()=>!page||page.isCurrent();return callback(command);},{roles});}
   catch(error){console.error('[봉투 저장]',error);alert(staffError(error));}
 }
-async function saveBagStockChange(bag,patch,log,activity,date,selection) {
+async function saveBagStockChange(bag,patch,log,activity,date,selection,movementOptions={}) {
   return runBagCommand(async command=>{
     if(await blockIfClosed(date,command))return false;
-    await saveManualMovement({db,command,name:'bagLogs',stockId:bag.id,log,selection,expectedBefore:Number(bag.currentQty||0),uid:currentUser?.uid||null});
+    await saveManualMovement({db,command,name:'bagLogs',stockId:bag.id,log,selection,expectedBefore:Number(bag.currentQty||0),uid:currentUser?.uid||null,...movementOptions});
     return true;
   },['admin','office','production']);
 }
@@ -307,7 +309,7 @@ function bagMovementSource(row) {
   return '경로 미기록';
 }
 
-function bagHistoryRow(log,logs) {
+function bagHistoryRow(log,logs,cancelled=cancelledSourceIds(logs)) {
   const kind=bagMovementLabel(log);
   const amount=log.qty??log.delta;
   const numberClass=amount>0?'stock-quantity--increase':amount<0?'stock-quantity--decrease':'';
@@ -319,17 +321,19 @@ function bagHistoryRow(log,logs) {
     <td class="bag-history-qty ${numberClass}">${amount>0?'+':''}${escapeHtml(formatBagNumber(amount))}</td>
     <td>${escapeHtml(bagMovementSource(log))}</td><td>${escapeHtml(log.staffName||log.staff||'—')}</td>
     <td class="bag-note">${escapeHtml(note)}${hasBalance?`<details><summary>변경 전후</summary>${escapeHtml(formatBagNumber(log.before))}장 → ${escapeHtml(formatBagNumber(log.after))}장</details>`:''}</td>
+    <td>${undoCell(log,cancelled)}</td>
   </tr>`;
 }
 
-function renderBagHistory(host,logs) {
+function renderBagHistory(host,logs,bag=null) {
+  const cancelled=cancelledSourceIds(logs);
   const labels=[...new Set(logs.map(bagMovementLabel))];
   host.innerHTML=`<div class="bag-history-heading"><h3>입출고·변동 이력</h3><span>최근 ${logs.length}건</span>
     <div class="bag-history-filters">
       <select aria-label="이력 구분"><option value="">전체 구분</option>${labels.map(label=>`<option value="${escapeHtml(label)}">${escapeHtml(label)}</option>`).join('')}</select>
       <input type="search" aria-label="비고·담당자·처리 경로 검색" placeholder="비고·담당자·경로 검색">
     </div></div>
-    <table class="bag-history-table"><thead><tr><th>날짜</th><th>구분</th><th>증감 (장)</th><th>처리 경로</th><th>담당자</th><th>비고·사유</th></tr></thead><tbody></tbody></table>
+    <table class="bag-history-table"><thead><tr><th>날짜</th><th>구분</th><th>증감 (장)</th><th>처리 경로</th><th>담당자</th><th>비고·사유</th><th>되돌리기</th></tr></thead><tbody></tbody></table>
     <div class="bag-paging"><span aria-live="polite"></span><button type="button" class="btn-secondary" data-prev>이전</button><button type="button" class="btn-secondary" data-next>다음</button></div>`;
   let page=0;
   const perPage=8;
@@ -345,7 +349,11 @@ function renderBagHistory(host,logs) {
     });
     const start=page*perPage;
     const shown=filtered.slice(start,start+perPage);
-    host.querySelector('tbody').innerHTML=shown.map(log=>bagHistoryRow(log,logs)).join('')||'<tr><td colspan="6">표시할 이력이 없습니다.</td></tr>';
+    host.querySelector('tbody').innerHTML=shown.map(log=>bagHistoryRow(log,logs,cancelled)).join('')||'<tr><td colspan="7">표시할 이력이 없습니다.</td></tr>';
+    if(bag)for(const button of host.querySelectorAll('tbody [data-undo-id]'))button.addEventListener('click',()=>{
+      const row=logs.find(log=>log.id===button.dataset.undoId);
+      if(row)showBagUndoModal(row,bag);
+    });
     host.querySelector('.bag-paging span').textContent=filtered.length?`${start+1}–${start+shown.length} / ${filtered.length}건`:'0건';
     prev.disabled=page===0;
     next.disabled=start+shown.length>=filtered.length;
@@ -383,7 +391,7 @@ async function showBagDetail(bag) {
   const history=detail.querySelector('.bag-history');
   try {
     const logs=await loadBagDetailLogs(bag.id);
-    if(request===detailRequest&&history.isConnected&&selectedBagId===bag.id) renderBagHistory(history,logs);
+    if(request===detailRequest&&history.isConnected&&selectedBagId===bag.id) renderBagHistory(history,logs,bag);
   } catch(error) {
     if(request!==detailRequest||!history.isConnected||selectedBagId!==bag.id) return;
     console.error('[봉투 이력]',error);
@@ -687,17 +695,15 @@ function showBagAdjustModal(bag) {
     ${movementFields({incoming:false,reasonField:false})}
     <div class="form-row">
       <div class="form-group">
-        <label>조정 유형</label>
-        <select id="m_adjustType">
-          <option value="plus">+ 증가</option>
-          <option value="minus">- 감소</option>
-        </select>
+        <label for="m_adjustType">조정 유형 *</label>
+        <select id="m_adjustType">${ADJUST_DIRECTION_OPTIONS}</select>
       </div>
       <div class="form-group">
-        <label>조정량(장) *</label>
-        <input type="number" id="m_qty" placeholder="장수" />
+        <label for="m_qty">조정량(장) *</label>
+        <input type="number" id="m_qty" ${ADJUST_QTY_ATTRS} placeholder="부호 없이 장수만" />
       </div>
     </div>
+    <p id="m_adjustPreview" style="font-size:13px;margin:-4px 0 12px;" aria-live="polite"></p>
     <div class="form-group">
       <label>사유 *</label>
       <input type="text" id="m_reason" placeholder="조정 사유" />
@@ -715,16 +721,23 @@ function showBagAdjustModal(bag) {
     </div>
   `);
 
-  const getMovement=bindMovementForm({db,name:'bagLogs',filter:{bagTypeId:bag.id},onCancel:delta=>{document.getElementById('m_qty').value=Math.abs(delta);document.getElementById('m_adjustType').value=delta>0?'plus':'minus';},reasonInput:document.getElementById('m_reason')});
+  let refreshPreview=()=>{};
+  const getMovement=bindMovementForm({db,name:'bagLogs',filter:{bagTypeId:bag.id},onCancel:delta=>{document.getElementById('m_qty').value=Math.abs(delta);document.getElementById('m_adjustType').value=delta>0?'plus':'minus';refreshPreview();},reasonInput:document.getElementById('m_reason')});
+  refreshPreview=bindAdjustPreview({host:document.getElementById('m_adjustPreview'),currentQty:bag.currentQty||0,unit:'장',
+    kindSelect:document.getElementById('movement_kind'),directionSelect:document.getElementById('m_adjustType'),qtyInput:document.getElementById('m_qty')});
   document.getElementById('btnSaveAdjust').addEventListener('click', async () => {
     const page=getPageContext();
     const selection=readMovementForm(getMovement); if(!selection)return;
-    const type = document.getElementById('m_adjustType').value;
-    const qty = parseInt(document.getElementById('m_qty').value);
+    const type = readAdjustDirection(document.getElementById('m_adjustType').value);
+    const rawQty = document.getElementById('m_qty').value;
     const reason = selection.reason;
     const staff = document.getElementById('m_staff').value;
 
-    if (!qty || !staff) { alert('조정량과 담당자는 필수입니다.'); return; }
+    if (!type) { alert('조정 유형(증가·감소)을 선택해주세요.'); return; }
+    const amount = readAdjustQuantity(rawQty);
+    if (amount.error) { alert(amount.error); return; }
+    const qty = amount.qty;
+    if (!staff) { alert('담당자는 필수입니다.'); return; }
     const today = getToday();
     if (await blockIfClosed(today)) return;
 
@@ -773,11 +786,36 @@ function showBagAdjustModal(bag) {
       },
     };
 
-    if(!await saveBagStockChange(bag,patch,log,activity,today,selection))return;
+    if(!await saveBagStockChange(bag,patch,log,activity,today,selection,{intendedDirection:type,enteredInput:rawQty}))return;
     if(page&&!page.isCurrent())return;
     closeModal();
     await renderBag({force:true});
     showStatus('조정 완료!');
+  });
+}
+
+function showBagUndoModal(row,bag) {
+  showModal(undoModalHtml({row,label:bagMovementLabel(row),unit:'장',currentQty:bag.currentQty||0,staffOptions:getStaffOptions(['lead','office'])}));
+  const button=document.getElementById('btnConfirmUndo');
+  let saving=false;
+  button.addEventListener('click',async()=>{
+    if(saving)return;
+    const page=getPageContext();
+    const form=readUndoForm();if(!form)return;
+    const plan=undoPlan(row,bag.currentQty||0);
+    if(!plan.valid){alert('되돌리면 재고가 음수가 되어 되돌릴 수 없습니다.');return;}
+    const today=getToday();
+    saving=true;button.disabled=true;
+    try{
+      if(await blockIfClosed(today))return;
+      const log={date:today,timestamp:new Date(),bagTypeId:bag.id,bagNameSnapshot:bag.name,type:'adjust',qty:plan.delta,before:plan.current,after:plan.after,staffName:form.staff,reason:form.reason};
+      const selection={kind:'cancel',reason:movementReason('cancel',form.reason),cancelOf:row.id,operationId:doc(collection(db,'bagLogs')).id};
+      if(!await saveBagStockChange(bag,{currentQty:plan.after,updatedAt:new Date()},log,null,today,selection))return;
+      if(page&&!page.isCurrent())return;
+      closeModal();
+      await renderBag({force:true});
+      showStatus('되돌리기 완료!');
+    }finally{saving=false;if(button.isConnected)button.disabled=false;}
   });
 }
 

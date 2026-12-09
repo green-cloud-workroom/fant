@@ -19,14 +19,19 @@ export function readMovementForm(getter) {
 }
 export function bindMovementForm({db,name,filter,onCancel,reasonInput,filterInputs=[]}) {
   const kind=document.getElementById('movement_kind'),source=document.getElementById('movement_source'),group=document.getElementById('movement_source_group'),host=kind?.closest('.modal-overlay')||kind?.parentElement?.parentElement;
-  const operationId=doc(collection(db,name)).id;let rows=[],revision=0,loading=false;
+  const operationId=doc(collection(db,name)).id;let rows=[],revision=0,loading=false,lastKind=kind?.value||'';
   const updateReasonUi=()=>{
     const direction=document.getElementById('m_adjustType');
     if(direction){
+      const automatic=['usage','receipt','cancel'];
       if(kind.value==='usage')direction.value='minus';
       if(kind.value==='receipt')direction.value='plus';
-      direction.disabled=['usage','receipt','cancel'].includes(kind.value);
+      // A direction filled in automatically must not silently survive into a kind where the
+      // user picks it. Only selects that offer an explicit blank choice are reset.
+      if(automatic.includes(lastKind)&&!automatic.includes(kind.value)&&direction.querySelector('option[value=""]'))direction.value='';
+      direction.disabled=automatic.includes(kind.value);
     }
+    lastKind=kind?.value||'';
     const signed=document.getElementById('sup_adj_qty');
     if(signed){
       const fixed=['usage','receipt'].includes(kind.value);
