@@ -20,7 +20,7 @@ test('read-only production preview does not wait for today logs or enable incomp
  try{
   const data=await Promise.race([preview,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('preview waited for unrelated today logs')),2000);})]);
   assert.equal(held,true);assert.equal(finished,false);assert.equal(JSON.stringify(page.testState()),before);assert.equal(e.state.writes.length,0);
-  release();const full=await pending;assert.equal(full.overdueClosingDate,data.overdueClosing?.date||null);
+  release();const full=await pending;assert.equal(data.today,fake.today);
   assert.ok(full.blockingData);assert.equal(e.state.writes.length,0);
  }finally{clearTimeout(timer);release();await pending;(await e.load('src/state/sessionStore.js')).sessionStore.clear();}
 });
@@ -64,4 +64,30 @@ test('modal confirmation still performs fresh server reads after summary caching
   assert.ok(e.state.reads.slice(reads).some(r=>r.path==='bagTypes'));
   assert.ok(e.state.rows.activityLogs.every(log=>log.acknowledged!==true));
  }finally{await e.cleanup();}
+});
+
+test('today and calendar render before historical closing checks without write controls',async()=>{
+ const e=await pageEnvironment('main',{instantRoutes:['main'],instrument:'\nexport {prepareMainModel, renderProductionPreview, renderCalendarPreview};'});
+ let release,held=false;
+ const wait=new Promise(resolve=>{release=resolve;});
+ const scope=(await e.load('src/services/serverReadScope.js')).createServerReadScope();
+ let pending;
+ try {
+  e.state.rows.productions.push({id:'todayRaw',date:e.today,category:'raw',recipeId:'r1',recipeName:'오늘 생식',sortOrder:0,productionUnitQty:1,ingredientsSnapshot:[]});
+  const host=e.document.getElementById('mainContent');
+  const before=JSON.stringify(e.page.testState());
+  pending=e.page.prepareMainModel({...scope,getDocs:async ref=>{
+    if(ref.path==='productions'&&ref.conditions.some(c=>c.op==='<')){held=true;await wait;}
+    return scope.getDocs(ref);
+  }},{onProductionReady:e.page.renderProductionPreview,onCalendarReady:e.page.renderCalendarPreview});
+  for(let i=0;i<100&&(!held||!host.querySelector('.cal-cell')||!host.querySelector('.main-production-card'));i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(held);
+  assert.equal(host.querySelectorAll('.cal-cell').length,14);
+  assert.match(host.querySelector('.main-panel-left').textContent,/오늘 생산/);
+  assert.ok(host.querySelector('.main-production-card'));
+  assert.equal(host.querySelector('.receivable,button,input,select,textarea'),null);
+  assert.equal(JSON.stringify(e.page.testState()),before);
+  assert.equal(e.state.writes.length,0);
+  release();assert.ok((await pending).blockingData);
+ }finally{release();await pending;await e.cleanup();}
 });

@@ -12,7 +12,7 @@ import { requestNavigation } from './perf/metrics.js';
 import { installDiagnostics } from './perf/diagnostics.js';
 import { formatKstDate, formatKstDateWithDay, getTodayKST } from './utils/date.js';
 import { db } from './firebase.js';
-import { doc, getDoc } from 'firebase/firestore';
+import { collection, doc, getDoc } from 'firebase/firestore';
 import { showConfirmModal } from './utils/modal.js';
 import { loadPartAlerts } from './services/equipmentParts.js';
 import { createReadScope } from './services/readScope.js';
@@ -185,6 +185,8 @@ export function renderLayout() {
     previous.replaceWith(host);
     document.querySelectorAll('.nav-btn').forEach(button => button.classList.toggle('active', button.dataset.menu === currentMenu));
   }
+  const host = document.getElementById('mainContent');
+  if (currentMenu === 'main') host.dataset.dashboardPending = 'true';
   updateSubbar(scope);
   updateEquipmentBadge(scope);
   updateBlockingBanner(scope);
@@ -192,7 +194,8 @@ export function renderLayout() {
   if (retained) displayPool.onChange('shell', ({ error } = {}) => {
     clearTimeout(shellRefreshTimer);
     if (error) {
-      const button = document.getElementById('closingBtn'); if (button) button.disabled = true;
+      ++closingCheckVersion;
+      const button = document.getElementById('closingBtn'); if (button) { button.disabled = true; delete button.dataset.checked; }
       if (error.code === 'permission-denied') {
         sessionStore.clear(); document.getElementById('app').innerHTML = '<p>접근 권한을 다시 확인하려면 새로고침해주세요.</p>';
       }
@@ -209,7 +212,15 @@ export function renderLayout() {
   if ((window.location.hash || '').replace('#', '') !== currentMenu) {
     window.location.hash = currentMenu;
   }
-  renderPage(currentMenu, { scope, ready: awaitStartupReadiness, onReady: updateProductionDateButton });
+  renderPage(currentMenu, { scope, ready: awaitStartupReadiness, onReady: () => dashboardReady(host) });
+}
+
+function dashboardReady(host) {
+    if (host !== document.getElementById('mainContent')) return;
+    delete host.dataset.dashboardPending;
+    const closing = document.getElementById('closingBtn');
+    if (closing?.dataset.checked === 'true') closing.disabled = false;
+    updateProductionDateButton();
 }
 
 function updateProductionDateButton() {
@@ -239,10 +250,12 @@ async function updateEquipmentBadge(scope = createReadScope()) {
   }
 }
 
+let subbarVersion = 0;
 async function updateSubbar(scope = createReadScope()) {
+  const version = ++subbarVersion;
   const content = document.getElementById('mainContent');
   const epoch=sessionStore.epoch;
-  const isCurrent=()=>epoch===sessionStore.epoch&&document.getElementById('mainContent')===content;
+  const isCurrent=()=>version===subbarVersion&&epoch===sessionStore.epoch&&document.getElementById('mainContent')===content;
   // KST 정확한 오늘 + 18개월 후 표시
   const todayKst = getTodayKST();
   const today = formatKstDateWithDay(todayKst);
@@ -258,32 +271,35 @@ async function updateSubbar(scope = createReadScope()) {
   document.getElementById('sub18months').textContent = `⏳ ${futureStr}`;
 
   try {
-    const { db } = await import('./firebase.js');
-    const { getDoc, getDocs, doc, collection } = await import('firebase/firestore');
-
-    const [eggSnap, scheduleSnap, stockAlerts] = await Promise.all([
-      scope.getDoc(doc(db, 'eggStock', 'global')),
-      scope.getDocs(collection(db, 'schedules')),
-      loadStockAlerts(scope,todayKst),
-    ]);
     if (!isCurrent()) return;
-    const eggQty = eggSnap.exists() ? eggSnap.data().currentQty : 0;
-    document.getElementById('subEgg').textContent = `🥚 ${eggQty}개`;
-
-    // Observe recovery on inventory pages too, so a later shortage is a new event.
-    if(stockAlerts.plans.length)await recordStockAlertTransitions(stockAlerts,isCurrent);
-    if(!isCurrent())return;
-    const lowCount=stockAlerts.items.length;
-    document.getElementById('subLowStock').classList.toggle('low-stock-warning',lowCount>0);
-    document.getElementById('subLowStock').textContent=`⚠️ 부족재고 ${lowCount}종${stockAlerts.unknown.length?' · 수량 확인 필요':''}`;
-
-    const pendingSchedules = scheduleSnap.docs
-      .map(d => d.data())
-      .filter(s => s.status === 'scheduled' && s.date <= todayKst);
-    document.getElementById('subSchedule').textContent = `📦 입고예정 ${pendingSchedules.length}건`;
-
-    document.getElementById('subUnread').textContent = `🔔 미확인로그 0건`;
-
+    const show = async (id, read, format, fallback) => {
+      try {
+        const data = await read;
+        if (isCurrent()) document.getElementById(id).textContent = format(data);
+        return data;
+      } catch (error) {
+        if (isCurrent()) document.getElementById(id).textContent = fallback;
+        console.error('상단 정보 조회 실패', id, error);
+      }
+    };
+    document.getElementById('subUnread').textContent = '🔔 미확인로그 0건';
+    await Promise.all([
+      show('subEgg', scope.getDoc(doc(db, 'eggStock', 'global')),
+        snap => `🥚 ${snap.exists() ? snap.data().currentQty : 0}개`, '계란 조회 실패'),
+      show('subSchedule', scope.getDocs(collection(db, 'schedules')), snap => {
+        const count = snap.docs.map(d => d.data()).filter(s => s.status === 'scheduled' && s.date <= todayKst).length;
+        return `📦 입고예정 ${count}건`;
+      }, '입고예정 조회 실패'),
+      show('subLowStock', loadStockAlerts(scope,todayKst), alerts => {
+        const count = alerts.items.length;
+        document.getElementById('subLowStock').classList.toggle('low-stock-warning', count > 0);
+        return `⚠️ 부족재고 ${count}종${alerts.unknown.length ? ' · 수량 확인 필요' : ''}`;
+      }, '⚠️ 부족재고 조회 실패').then(async alerts => {
+        if (!isCurrent() || !alerts?.plans.length) return;
+        try { await recordStockAlertTransitions(alerts,isCurrent); }
+        catch (error) { console.error('부족재고 알림 기록 실패', error); }
+      }),
+    ]);
   } catch (err) {
     if(!isCurrent())return;
     const badge=document.getElementById('subLowStock');if(badge)badge.textContent='⚠️ 부족재고 조회 실패';
@@ -555,45 +571,55 @@ window.openBlockingModal = showBlockingModal;
  * earliest === today → "오늘 마감"
  * earliest < today → "어제 마감" (실제로는 가장 빠른 미마감 영업일)
  */
+let closingCheckVersion = 0;
 async function updateClosingButton(scope = createReadScope()) {
   const btn = document.getElementById('closingBtn');
   if (!btn) return;
 
+  const version = ++closingCheckVersion;
+  const current = () => btn.isConnected && version === closingCheckVersion;
+  btn.disabled = true;
+  delete btn.dataset.checked;
+  const enableWhenReady = () => {
+    btn.dataset.checked = 'true';
+    btn.disabled = document.getElementById('mainContent')?.dataset.dashboardPending === 'true';
+  };
   try {
     const { getEarliestUnclosedWorkday } = await import('./closing.js');
     const { findActionableClosingDate } = await import('./services/closingChecks.js');
     const today = getTodayKST();
     const actionable = await findActionableClosingDate(today, null, scope);
-    if (!btn.isConnected) return;
+    if (!current()) return;
 
     if (actionable?.date < today) {
       btn.textContent = actionable.closed ? '미처리 마감해제' : '이전 날짜 마감';
-      btn.disabled = false;
+      enableWhenReady();
       btn.dataset.mode = actionable.closed ? 'release' : 'close';
       btn.dataset.targetDate = actionable.date;
       return;
     }
 
     const earliest = await scope.once('earliestUnclosed', () => getEarliestUnclosedWorkday(null, scope));
-    if (!btn.isConnected) return;
+    if (!current()) return;
 
     if (earliest === null) {
       btn.textContent = '마감해제';
-      btn.disabled = false;
+      enableWhenReady();
       btn.dataset.mode = 'release';
       btn.dataset.targetDate = today;
     } else if (earliest === today) {
       btn.textContent = '오늘 마감';
-      btn.disabled = false;
+      enableWhenReady();
       btn.dataset.mode = 'close';
       btn.dataset.targetDate = today;
     } else {
       btn.textContent = '어제 마감';
-      btn.disabled = false;
+      enableWhenReady();
       btn.dataset.mode = 'close';
       btn.dataset.targetDate = earliest;
     }
   } catch (e) {
+    if (!current()) return;
     console.error('updateClosingButton error', e);
     btn.textContent = '마감';
     btn.disabled = true;
@@ -610,7 +636,7 @@ async function updateClosingButton(scope = createReadScope()) {
  */
 async function handleClosingClick() {
   const btn = document.getElementById('closingBtn');
-  if (!btn) return;
+  if (!btn || btn.disabled || document.getElementById('mainContent')?.dataset.dashboardPending === 'true') return;
   const mode = btn.dataset.mode;
   const targetDate = btn.dataset.targetDate;
 

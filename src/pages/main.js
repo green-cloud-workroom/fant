@@ -634,7 +634,7 @@ async function fetchCalendarData(weekOffset = 0, scope = createReadScope()) {
 }
 
 // 캘린더 HTML 생성. main-calendar-body 안에 들어감.
-function renderCalendar() {
+function renderCalendar(snapshot = null) {
   const { dates } = getCalendarRange(calendarWeekOffset);
   const today = getToday();
   const holidays = getHolidaysCache();
@@ -648,23 +648,23 @@ function renderCalendar() {
   return `
     <div class="cal-container">
       <div class="cal-toolbar">
-        <button class="cal-nav-btn" id="btnCalPrev" title="이전 주">◀</button>
+        ${!snapshot ? '<button class="cal-nav-btn" id="btnCalPrev" title="이전 주">◀</button>' : ''}
         <span class="cal-range-label">${headerLabel}</span>
-        <button class="cal-nav-btn" id="btnCalNext" title="다음 주">▶</button>
-        ${calendarWeekOffset !== 0 ? '<button class="cal-today-btn" id="btnCalToday">오늘로</button>' : ''}
+        ${!snapshot ? '<button class="cal-nav-btn" id="btnCalNext" title="다음 주">▶</button>' : ''}
+        ${!snapshot && calendarWeekOffset !== 0 ? '<button class="cal-today-btn" id="btnCalToday">오늘로</button>' : ''}
       </div>
       <div class="cal-weekday-row">
         ${weekdays.map((w, i) => `<div class="cal-weekday ${i >= 5 ? 'cal-weekday-weekend' : ''}">${w}</div>`).join('')}
       </div>
       <div class="cal-grid">
-        ${dates.map(date => renderCalendarCell(date, today, holidays, holidayInfo)).join('')}
+        ${dates.map(date => renderCalendarCell(date, today, holidays, holidayInfo, snapshot)).join('')}
       </div>
     </div>
   `;
 }
 
 // 캘린더 셀 1개 (= 1일)
-function renderCalendarCell(date, today, holidays, holidayInfo) {
+function renderCalendarCell(date, today, holidays, holidayInfo, snapshot = null) {
   const d = new Date(date + 'T00:00:00');
   const dow = (d.getDay() + 6) % 7;  // 월=0, ..., 일=6
   const isWeekend = dow >= 5;
@@ -679,9 +679,9 @@ function renderCalendarCell(date, today, holidays, holidayInfo) {
   const isHoliday = !isShippingOnlyClosed && (isWeekend || holiday?.affectsProduction === true || (!holiday && holidays.includes(date)));
   const isToday = (date === today);
 
-  const events = calendarEvents.filter(e => e.date === date);
-  const schedules = calendarSchedules.filter(s => s.date === date);
-  const productions = calendarProductions.filter(p => p.date === date);
+  const events = (snapshot?.calendarEvents ?? calendarEvents).filter(e => e.date === date);
+  const schedules = (snapshot?.calendarSchedules ?? calendarSchedules).filter(s => s.date === date);
+  const productions = (snapshot?.calendarProductions ?? calendarProductions).filter(p => p.date === date);
 
   // 태그: 이벤트 → 입고예정 → 생산 (스펙 5절 4번 화면 순서)
   // [묶음 6B-1 보강] truncate 제거 — CSS line-clamp가 셀 폭 맞춰 자동 줄바꿈/말줄임 처리
@@ -697,7 +697,7 @@ function renderCalendarCell(date, today, holidays, holidayInfo) {
   const prodCap = 3;
   productions.slice(0, prodCap).forEach(p => {
     const qtyPart = p.productionUnitQty != null
-      ? ` ${formatQty(p.productionUnitQty)}${getProductionUnitDisplayUnit(p)}`
+      ? ` ${formatQty(p.productionUnitQty)}${getProductionUnitDisplayUnit(p, snapshot?.recipeRows)}`
       : '';
     const label = `${p.recipeName || ''}${qtyPart}`;
     tagBlocks.push(`<div class="cal-tag cal-tag-production" title="${escapeHtmlMain(label)}">🏭 ${escapeHtmlMain(label)}</div>`);
@@ -2555,7 +2555,7 @@ function formatQty(value, maxDecimals = 1) {
   return num.toLocaleString('ko-KR', { maximumFractionDigits: maxDecimals });
 }
 
-function buildIngredientGroups(targetProductions = productions) {
+function buildIngredientGroups(targetProductions = productions, recipeRows = recipes) {
   const groups = new Map();
   targetProductions.forEach(p => {
     (p.ingredientsSnapshot || []).forEach(ing => {
@@ -2563,7 +2563,7 @@ function buildIngredientGroups(targetProductions = productions) {
       if (ingName === '물' || ingName.includes('노른자')) return;
       const key = ingName.trim();
       if (!key) return;
-      const unit = getIngredientDisplayUnit(p, ing);
+      const unit = getIngredientDisplayUnit(p, ing, recipeRows);
       const g = Number(ing.requiredQtyG || 0);
       const cur = groups.get(key);
       if (cur) {
@@ -2583,9 +2583,9 @@ function sortIngredientGroups(groups) {
   return [...groups.values()].sort((a, b) => rank(a) - rank(b) || b.totalG - a.totalG);
 }
 
-function renderMeatNeeds(targetProductions = productions, isCompleted = false) {
+function renderMeatNeeds(targetProductions = productions, isCompleted = false, recipeRows = recipes) {
   if (targetProductions.length === 0) return `<div style="color:#aaa;">${isCompleted ? '불러온 생산 없음' : '오늘 생산 없음'}</div>`;
-  const groups = buildIngredientGroups(targetProductions);
+  const groups = buildIngredientGroups(targetProductions, recipeRows);
   if (groups.size === 0) return '<div style="color:#aaa;">원료 출고 없음</div>';
   const sortedGroups = sortIngredientGroups(groups);
   return sortedGroups.map(grp => {
@@ -3300,12 +3300,19 @@ registerCloseModal('main', function() {
 });
 
 // Preparation is display-only: no DOM installation or automatic-log flush.
-async function prepareMainModel(scope, {today=getToday(),weekOffset=0,onProductionReady}={}) {
+async function prepareMainModel(scope, {today=getToday(),weekOffset=0,onProductionReady,onCalendarReady}={}) {
   // These reads do not depend on the holiday calendar. Start them while it loads.
   const guarded = pending => { pending.catch(() => {}); return pending; };
-  const prefetchedLogs = measurePhase('main:logs', () => fetchCombinedLogs(scope));
-  prefetchedLogs.catch(() => {});
+  // Reuse the same date query as today's closing checks. Never install this snapshot for actions.
+  const todayRead = onProductionReady
+    ? guarded(scope.getDocs(query(collection(db, 'productions'), where('date', '==', today))))
+    : null;
   const recipeRead = guarded(scope.getDocs(collection(db, 'recipes')));
+  const previewRead = todayRead && guarded(Promise.all([todayRead, recipeRead]).then(([snap, recipes]) => {
+    onProductionReady({ today, allProds: orderMainProductions(snap.docs.map(d => ({ ...d.data(), id:d.id }))),
+      recipeRows: recipes.docs.map(d => ({ ...d.data(), id:d.id })) });
+  }));
+  const prefetchedLogs = guarded(measurePhase('main:logs', () => fetchCombinedLogs(scope)));
   const supplementTypesRead = scope.getDocs(query(collection(db, 'supplementTypes'), where('active', '==', true))).catch(() => null);
   const meatTypeRead = guarded(scope.getDocs(collection(db, 'meatTypes')));
   const meatRead = guarded(scope.getDocs(collection(db, 'meatStocks')));
@@ -3314,6 +3321,9 @@ async function prepareMainModel(scope, {today=getToday(),weekOffset=0,onProducti
   const calendarRead = guarded(measurePhase('main:calendar', () => fetchCalendarData(weekOffset, scope)));
   const alertsRead = guarded(measurePhase('main:equipment', () => scope.once('equipmentAlerts:' + today, () => loadPartAlerts(today, scope))));
   await measurePhase('main:holidays', () => ensureHolidaysCache(scope));
+  const calendarPreview = onCalendarReady && guarded(Promise.all([calendarRead, recipeRead]).then(([calendar, recipes]) => {
+    onCalendarReady({ ...calendar, recipeRows: recipes.docs.map(d => ({ ...d.data(), id:d.id })) });
+  }));
   const nextBizDay = getNextBusinessDay(today);
   const productionsRead = guarded(measurePhase('main:productions', () => loadMainProductions([today,nextBizDay],scope)));
   const overdueClosingRead = guarded(measurePhase('main:closing-date', () => findActionableClosingDate(today, null, scope)));
@@ -3334,13 +3344,10 @@ async function prepareMainModel(scope, {today=getToday(),weekOffset=0,onProducti
   const allProds = combineMainProductions(productionRows, overdueProductionRows);
   const rows=snap=>snap.docs.map(d=>({id:d.id,...d.data()}));
   const row=snap=>snap?.exists()?{id:snap.id,...snap.data()}:null;
-  onProductionReady?.({ today, nextBizDay, overdueNextBizDay:overdueDate?getNextBusinessDay(overdueDate):null,
-    allProds, recipeRows:rows(recipeSnap), completionDoc:row(compSnap), overdueClosing });
-  // Only date selection and the production cards gate the read-only preview.
   // Full action readiness still waits for every stock/log/closing read below.
   const [meatTypeSnap,meatSnap,eggSnap,overdueCompSnap,blocks,calendar,alerts,logs,supplementTypesSnap]=await Promise.all([
     meatTypeRead,meatRead,eggRead,overdueCompletionRead,overdueClosing?.blockingData||todayBlocksRead,
-    calendarRead,alertsRead,prefetchedLogs,supplementTypesRead,
+    calendarRead,alertsRead,prefetchedLogs,supplementTypesRead,previewRead,calendarPreview,
   ]);
   const model = buildMainViewModel({today,nextBizDay,overdueNextBizDay:overdueDate?getNextBusinessDay(overdueDate):null,allProds,
     recipeRows:rows(recipeSnap),meatTypeRows:rows(meatTypeSnap),meatRows:rows(meatSnap),
@@ -3350,23 +3357,36 @@ async function prepareMainModel(scope, {today=getToday(),weekOffset=0,onProducti
   return model;
 }
 // This first view is display-only and never installs a partial command baseline.
-// Date selection waits for the same overdue-closing decision as the full view.
-function renderProductionPreview({today,nextBizDay,allProds,recipeRows,completionDoc,overdueClosing}) {
-  const overdueDate = overdueClosing?.date;
-  const completed = completionDoc?.status === 'completed';
-  const date = overdueDate || (completed ? nextBizDay : today);
-  const label = overdueDate ? `${date} 생산 (${overdueClosing.closed ? '마감 후 미처리 확인 필요' : '미마감 처리 필요'})`
-    : completed ? `불러온 다음 영업일 생산 (${date})` : `${date} 생산`;
-  const rows = allProds.filter(p => p.date === date && p.status !== 'deleted');
+function previewHost() {
   const content = document.getElementById('mainContent');
-  content.innerHTML = `${renderHolidayDataNoticeBanner()}<div class="main-layout" data-production-preview>
-    <div class="main-panel-left"><div class="main-panel-header"><span class="main-panel-title">📅 ${label}</span></div>
-      <div class="main-production-area"><p role="status">입고·마감 및 나머지 정보를 확인 중입니다.</p>
-        <div class="main-production-grid">${rows.length ? rows.map(p => renderProductionTableCard(p,recipeRows,false)).join('') : '<div class="main-empty">해당 날짜에 생산 없음</div>'}</div>
-      </div></div>
-    <div class="main-panel-right-top"><p role="status">출고원료와 로그 불러오는 중…</p></div>
-    <div class="main-panel-right-bottom"><p role="status">캘린더 불러오는 중…</p></div>
-  </div>`;
+  if (!content.querySelector('[data-production-preview]')) {
+    content.innerHTML = `${renderHolidayDataNoticeBanner()}<div class="main-layout" data-production-preview>
+      <div class="main-panel-left"><p role="status">오늘 생산 불러오는 중…</p></div>
+      <div class="main-panel-right-top"><p role="status">재고와 미마감 내역을 확인하고 있습니다.</p></div>
+      <div class="main-panel-right-bottom"><p role="status">캘린더 불러오는 중…</p></div>
+    </div>`;
+  }
+  return content.querySelector('[data-production-preview]');
+}
+
+function renderProductionPreview({today,allProds,recipeRows}) {
+  const rows = allProds.filter(p => p.date === today && p.status !== 'deleted');
+  const host = previewHost();
+  host.querySelector('.main-panel-left').innerHTML = `
+    <div class="main-panel-header"><span class="main-panel-title">📅 오늘 생산 · ${escapeHtml(today)}</span></div>
+    <div class="main-production-area"><p role="status">마감 확인 중입니다. 확인이 끝나면 입고할 수 있습니다.</p>
+      <div class="main-production-grid">${rows.length ? rows.map(p => renderProductionTableCard(p,recipeRows,false)).join('') : '<div class="main-empty">오늘 생산 없음</div>'}</div>
+    </div>`;
+  host.querySelector('.main-panel-right-top').innerHTML = `
+    <div class="main-panel-2"><div class="main-panel-header"><span class="main-panel-title">오늘 출고원료</span></div>
+      <div style="padding:8px;font-size:12px">${renderMeatNeeds(rows, false, recipeRows)}</div></div>
+    <div class="main-panel-3"><p role="status">이전 마감과 알림을 확인하고 있습니다.</p></div>`;
+}
+
+function renderCalendarPreview(calendar) {
+  previewHost().querySelector('.main-panel-right-bottom').innerHTML = `
+    <div class="main-panel-header"><span class="main-panel-title">📆 2주 캘린더</span></div>
+    <div class="main-calendar-body" inert>${renderCalendar(calendar)}</div>`;
 }
 export function preparePage({cacheOnly=true}={}) {
   const today=getToday();
@@ -3404,11 +3424,18 @@ async function renderInstantMain({force=false}={}) {
     const dateButton = document.getElementById('subToday');
     if (dateButton) dateButton.disabled = true;
   }
+  let previewOpen = allowPreview;
+  const canPreview = () => previewOpen && renderVersion === mainRenderVersion && epoch === sessionStore.epoch
+    && pageContext?.isCurrent() && currentMenu === 'main' && content.isConnected
+    && !selectedProductionDate && !document.querySelector('.modal-overlay');
   let model;
   try {
   model=await measurePhase('main:complete-model', () => mainResource.load(scope=>prepareMainModel(scope,{today,weekOffset,
+    onCalendarReady: allowPreview ? calendar => {
+      if (canPreview()) renderCalendarPreview(calendar);
+    } : undefined,
     onProductionReady: allowPreview ? data => {
-      if (renderVersion !== mainRenderVersion || epoch !== sessionStore.epoch || !pageContext?.isCurrent() || currentMenu !== 'main' || selectedProductionDate || document.querySelector('.modal-overlay')) return;
+      if (!canPreview()) return;
       renderProductionPreview(data);
       recordPhase('main:production-visible', renderStarted);
       content.dataset.productionReady = 'true';
@@ -3424,7 +3451,7 @@ async function renderInstantMain({force=false}={}) {
   } catch (error) {
     if (renderVersion === mainRenderVersion && pageContext?.isCurrent()) delete content.dataset.productionReady;
     throw error;
-  }
+  } finally { previewOpen = false; }
   if(!model||renderVersion!==mainRenderVersion||epoch!==sessionStore.epoch||!pageContext?.isCurrent()||!content.isConnected||currentMenu!=='main')return;
   installMainModel(model,{detached:true});
   if (selectedProductionDate && force) await selectProductionDate(selectedProductionDate);

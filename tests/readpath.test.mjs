@@ -9,7 +9,7 @@ import { parseHTML } from 'linkedom';
 
 async function routedLayout(instant) {
  const e=await environment({session:true,realRouter:true,instantRoutes:instant?['main']:[],
-  instrument:{'src/layout.js':'\nexport {updateProductionDateButton};'}});
+  instrument:{'src/layout.js':'\nexport {updateProductionDateButton,updateClosingButton,dashboardReady,updateSubbar};'}});
  e.cache.delete(resolve('src/layout.js'));
  e.synthetic(resolve('src/config/performanceFlags.js'),{flags:{shell:instant,store:instant,instantRoutes:instant?['main']:[]},performanceDisabled:()=>!instant,useSessionReads:()=>instant});
  const app=e.synthetic(resolve('src/app.js'),{currentMenu:'main',currentUser:{uid:'fixture'},currentUserRole:'office',MENUS:[],setCurrentMenu(){},handleLogout(){},commitCurrentMenu(){},registerNavigationHandler(){}});
@@ -178,4 +178,46 @@ test('holiday result from old session never publishes',async()=>{
 test('closing guard blocks errors and invalid dates',async()=>{
   const e=await environment();e.context.alert=()=>{};const guard=await e.load('src/utils/closingGuard.js');
   e.state.failures.add('closings/'+e.today);assert.equal(await guard.blockIfClosed(e.today),true);assert.equal(await guard.blockIfClosed(''),true);assert.equal(e.state.writes.length,0);
+});
+
+test('dashboard closing button waits for both page and independent closing checks', async () => {
+ const e = await routedLayout(true);
+ try {
+  const host = e.document.getElementById('mainContent');
+  const btn = e.document.createElement('button');
+  btn.id = 'closingBtn';
+  e.document.body.append(btn);
+  host.dataset.dashboardPending = 'true';
+  await e.layout.updateClosingButton();
+  assert.equal(btn.dataset.checked, 'true');
+  assert.equal(btn.disabled, true);
+  e.layout.dashboardReady(host);
+  assert.equal(btn.disabled, false);
+  const pending = e.layout.updateClosingButton();
+  e.layout.dashboardReady(host);
+  assert.equal(btn.disabled, true);
+  await pending;
+  assert.equal(btn.disabled, false);
+ } finally { await e.cleanup(); }
+});
+
+test('egg stock appears even when schedule data is delayed', async () => {
+ const e = await routedLayout(true);
+ let release;
+ const wait = new Promise(resolve => { release = resolve; });
+ try {
+  for (const id of ['subEgg','sub18months','subSchedule','subUnread','subLowStock']) {
+   const node = e.document.createElement('span'); node.id = id; e.document.body.append(node);
+  }
+  const scope = (await e.load('src/services/readScope.js')).createReadScope();
+  const pending = e.layout.updateSubbar({...scope, getDocs: async ref => {
+   if (ref.path === 'schedules') await wait;
+   return scope.getDocs(ref);
+  }});
+  for(let i=0;i<50&&!e.document.getElementById('subEgg').textContent;i++) await new Promise(resolve=>setTimeout(resolve,5));
+  assert.match(e.document.getElementById('subEgg').textContent,/100개/);
+  assert.equal(e.document.getElementById('subSchedule').textContent,'');
+  release(); await pending;
+  assert.match(e.document.getElementById('subSchedule').textContent,/입고예정/);
+ } finally { release(); await e.cleanup(); }
 });

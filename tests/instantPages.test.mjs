@@ -210,7 +210,7 @@ test('production preview is available before logs but does not install an incomp
  assert.equal(completed,false);assert.equal(JSON.stringify(page.testState()),before);
  assert.ok(Array.isArray(data.allProds));assert.equal(e.state.writes.length,0);
  finishLogs([]);const model=await pending;
- assert.equal(model.overdueClosingDate,data.overdueClosing?.date||null);
+ assert.equal(data.today,e.today);assert.ok(model.blockingData);
  assert.equal(e.state.writes.length,0);
 });
 
@@ -227,7 +227,7 @@ test('an auxiliary read failure after preview still rejects the full model',asyn
  assert.equal(JSON.stringify(page.testState()),before);assert.equal(e.state.writes.length,0);
 });
 
-test('production preview selects the overdue date and exposes no receipt controls',async()=>{
+test('production preview shows today before the overdue decision and exposes no receipt controls',async()=>{
  const e=await pageEnvironment('main',{instantRoutes:['main'],instrument:'\nexport {renderProductionPreview};'});
  try {
   const before=JSON.stringify(e.page.testState()),date='2026-09-01';
@@ -238,8 +238,8 @@ test('production preview selects the overdue date and exposes no receipt control
     {id:'today',date:e.today,recipeName:'오늘 생산'},
    ]});
   const host=e.document.getElementById('mainContent');
-  assert.ok(host.textContent.includes(date));assert.ok(host.textContent.includes('과거 생산'));
-  assert.equal(host.textContent.includes('삭제 생산'),false);assert.equal(host.textContent.includes('오늘 생산'),false);
+  assert.ok(host.textContent.includes(e.today));assert.ok(host.textContent.includes('오늘 생산'));
+  assert.equal(host.textContent.includes('삭제 생산'),false);assert.equal(host.textContent.includes('과거 생산'),false);
   assert.equal(host.querySelector('.receivable,button,input,select,textarea'),null);
   assert.equal(JSON.stringify(e.page.testState()),before);assert.equal(e.state.writes.length,0);
  } finally {await e.cleanup();}
