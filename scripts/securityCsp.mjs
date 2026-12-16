@@ -44,6 +44,7 @@ export function productionCsp() {
     "img-src 'self' data: blob:",
     "connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://asia-northeast3-fant-e5ae5.cloudfunctions.net",
     "frame-src https://fant-e5ae5.firebaseapp.com",
+    "manifest-src 'self'",
     "worker-src 'none'",
     "object-src 'none'",
     "base-uri 'self'",
