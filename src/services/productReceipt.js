@@ -1,3 +1,4 @@
+import { receiptBagPlan } from '../domain/rawReceiptBag.js';
 import {INVENTORY_RECEIPT_CORRECTION_ENABLED} from './inventoryReceiptCorrection.js';
 import { db } from '../firebase.js';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
@@ -41,7 +42,33 @@ export async function saveProductReceipt({ action, refs, p, target, result, meth
       const idempotencyKey = `productions:${p.id}:${revision}`;
       const requestRef = doc(db, 'productTransferRequests', idempotencyKey);
       if ((await transaction.get(requestRef)).exists()) throw new Error('이미 전송된 입고입니다. 저장 결과를 다시 확인해주세요.');
+      const plan = receiptBagPlan(latest[0], latest[1], result.totalPacks);
+      if (plan?.delta) {
+        const { bagTypeId, delta } = plan;
+        const ref = doc(db, 'bagTypes', bagTypeId);
+        const bag = (await transaction.get(ref)).data();
+        const before = bag?.currentQty;
+        if (!Number.isSafeInteger(before)) throw Error('연결 봉투 재고를 확인해주세요.');
+        const after = before + delta;
+        if (after < 0 || !Number.isSafeInteger(after))
+          throw Error(`${bag.name || '봉투'} 재고 부족 · 현재 ${before}장 / 필요 ${-delta}장`);
+        const log = doc(db, 'bagLogs', idempotencyKey);
+        const ledger = doc(db, 'stockLedger', idempotencyKey);
+        if ((await transaction.get(log)).exists() || (await transaction.get(ledger)).exists())
+          throw Error('이미 처리한 봉투 기록입니다. 다시 조회해주세요.');
+        const common = { actionType: 'rawReceiptBag', executionId: idempotencyKey, ledgerId: ledger.id,
+          productionId: p.id, revision, timestamp: serverTimestamp(), date: getTodayKST(),
+          producedDate: p.date, packs: result.totalPacks, lossPercent: 3, totalBags: plan.qty };
+        transaction.update(ref, { currentQty: after, updatedAt: serverTimestamp() });
+        transaction.set(log, { ...common, bagTypeId, bagNameSnapshot: bag.name || '', staffName: staff || '',
+          type: delta < 0 ? 'autoDeduct' : 'autoDeductReverse', qty: delta, before, after,
+          note: `생식 입고 · ${result.totalPacks}팩 · 불량 3% 포함 총 ${plan.qty}장` });
+        transaction.set(ledger, { ...common, status: 'active', actionId: idempotencyKey,
+          items: [{ collection: 'bagTypes', docId: bagTypeId, field: 'currentQty', before, after, delta,
+            sourceCollection: 'bagLogs', bagLogId: log.id, sourceLogId: log.id, label: bag.name || '봉투' }] });
+      }
       transaction.update(doc(db, 'productions', p.id), {
+        ...(plan ? { receiptBag: { bagTypeId: plan.bagTypeId, qty: plan.qty, revision } } : {}),
         mutationToken: newProductionWriteToken(),
         received: true, receivedMethod: method, receivedPlates: result.plates,
         receivedLoosePacks: result.loose, receivedTotalPacks: result.totalPacks,

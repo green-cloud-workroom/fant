@@ -4,13 +4,10 @@ import { productionCardNeeds } from '../domain/productionCoverage.js';
 // FIFO calculation shared by completion and supplemental loads. All IO is staged.
 export async function stageProductionDeduction({ db, today, staffName, writer, executionId,
   meatStocks, recipes, targetProductions, recordMeatLog, recordActivity, notify,
-  reason = '내일생산불러오기 차감', note = '내일생산불러오기 자동차감',
+  reason = '내일생산불러오기 차감',
   shortageSuffix = '내일 생산을 불러올 수 없습니다.' }) {
-  const { getDoc, updateDoc, addDoc } = writer;
+  const { updateDoc, addDoc } = writer;
     const meatNeeds = {};
-    const bagNeeds = {};
-    const countedBagProductionIds = new Set();
-
     for (const p of targetProductions) {
       const recipe = recipes.find(r => r.id === p.recipeId);
       if (!recipe) continue;
@@ -19,29 +16,9 @@ export async function stageProductionDeduction({ db, today, staffName, writer, e
           meatNeeds[ing.meatTypeId] = (meatNeeds[ing.meatTypeId] || 0) + ing.requiredQtyG;
         }
       });
-      if (recipe.category === 'raw' && recipe.bagTypeId) {
-        const boxQty = p.rawBoxQty || 0;
-        const bagSnap = await getDoc(doc(db, 'bagTypes', recipe.bagTypeId));
-        if (bagSnap.exists()) {
-          countedBagProductionIds.add(p.id);
-          bagNeeds[recipe.bagTypeId] = (bagNeeds[recipe.bagTypeId] || 0) + (boxQty * 20); // 1제품박스=20팩=봉투20장
-        }
-      }
     }
 
-    // 봉투 재고 체크
-    for (const [bagTypeId, needed] of Object.entries(bagNeeds)) {
-      const bagSnap = await getDoc(doc(db, 'bagTypes', bagTypeId));
-      if (bagSnap.exists()) {
-        const current = bagSnap.data().currentQty || 0;
-        if (current < needed) {
-          notify(`봉투가 부족하여 ${shortageSuffix}\n${bagSnap.data().name || ''} 봉투: 현재 ${current}장 / 필요 ${needed}장`);
-          return false;
-        }
-      }
-    }
-
-        // 원육 합계 부족 사전 체크 (재포장 + 전처리 + 냉동창고)
+    // 원육 합계 부족 사전 체크 (재포장 + 전처리 + 냉동창고)
     // 단위중량 올림 차감 고려
     for (const [meatTypeId, neededG] of Object.entries(meatNeeds)) {
       const repackedSum = meatStocks
@@ -313,20 +290,8 @@ export async function stageProductionDeduction({ db, today, staffName, writer, e
       }
     }
 
-    // 봉투 차감
-    for (const [bagTypeId, neededPcs] of Object.entries(bagNeeds)) {
-      const bagSnap = await getDoc(doc(db, 'bagTypes', bagTypeId));
-      if (bagSnap.exists()) {
-        const current = bagSnap.data().currentQty || 0;
-        const newQty = current - neededPcs;
-        await updateDoc(doc(db, 'bagTypes', bagTypeId), { currentQty: newQty, updatedAt: new Date() });
-        ledgerItems.push({ collection: 'bagTypes', docId: bagTypeId, field: 'currentQty', delta: -neededPcs, before: current, after: newQty, label: `${bagSnap.data().name} 봉투`, stockUpdatedAtSnapshot: new Date() });
-        await addDoc(collection(db, 'bagLogs'), { date: today, timestamp: new Date(), bagTypeId, bagNameSnapshot: bagSnap.data().name, type: 'autoDeduct', qty: -neededPcs, before: current, after: newQty, staffName, note });
-      }
-    }
-
     return { ledgerItems, productionNeeds: targetProductions.map(p => recipes.some(recipe => recipe.id === p.recipeId)
-        ? productionCardNeeds(p, { countBags: countedBagProductionIds.has(p.id) })
+        ? productionCardNeeds(p)
         : { productionId: p.id, meat: [], bagQty: null }) };
 }
 
@@ -359,7 +324,7 @@ export async function buildProductionLoad(args) {
     });
 
     for (const p of targetProductions) {
-      await updateDoc(doc(db, 'productions', p.id), { lockedByCompletion: true });
+      await updateDoc(doc(db, 'productions', p.id), { lockedByCompletion: true, bagAtReceipt: true });
     }
 
 

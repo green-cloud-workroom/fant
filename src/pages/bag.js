@@ -300,6 +300,7 @@ function bagMovementLabel(row) {
 
 function bagMovementSource(row) {
   const note=String(row.note||row.reason||'');
+  if(row.actionType==='rawReceiptBag') return row.qty>0?'생식 입고 정정':'생식 입고';
   if(row.type==='autoDeductReverse') return '생산 취소·복원';
   if(/^동결제품 입고/.test(note)||row.sampleSetLogId) return '동결제품 입고';
   if(/^내일생산불러오기/.test(note)||(row.type==='autoDeduct'&&row.executionId)) return '생산 불러오기';

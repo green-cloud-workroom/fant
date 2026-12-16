@@ -1,3 +1,4 @@
+import { receiptBagPlan, rawBagCount } from '../domain/rawReceiptBag.js';
 import {loadStockAlerts} from '../services/stockAlerts.js';
 import {isStockAlert} from '../domain/stockAlerts.js';
 import {stockAlertSummaryHtml,mountStockAlertSummary} from '../utils/stockAlertsView.js';
@@ -2310,6 +2311,12 @@ async function openProductReceiptModal(productionId) {
     const boxes = Math.floor(totalPacks / 10) / 2;
     const remainder = totalPacks % 10;
     resultEl.innerHTML = `총 <b>${totalPacks}</b>팩 → <b>${boxes}</b>박스 + <b>${remainder}</b>낱개`;
+    try {
+      const plan = receiptBagPlan(p, recipe, totalPacks);
+      resultEl.innerHTML += plan
+        ? `<br>봉투 총 ${plan.qty}장 (불량 3% 포함) · 이번 ${plan.delta > 0 ? '복원' : '차감'} ${Math.abs(plan.delta)}장`
+        : '<br>기존 방식으로 처리한 생산입니다. 봉투 재고는 변경되지 않습니다.';
+    } catch (error) { resultEl.textContent = error.message; return null; }
     return { plates, loose, totalPacks, boxes, remainder };
   }
   platesEl.addEventListener('input', compute);
@@ -2794,7 +2801,7 @@ async function handleTomorrowLoad(runDate) {
     <h3 class="modal-title">내일생산불러오기</h3>
     <p style="font-size:12px;color:#888;margin-bottom:16px;">
       ${isRetroactive ? `※ ${baseDate} 소급 실행입니다. 해당일에 했어야 할 차감을 지금 수행합니다.<br>` : ''}
-      다음 영업일(${getNextBusinessDay(baseDate)}) 생산 기준으로 원육/봉투 재고가 차감됩니다.
+      다음 영업일(${getNextBusinessDay(baseDate)}) 생산 기준으로 원육 재고가 차감됩니다. 생식 봉투는 실제 입고 시 불량 3%를 포함해 차감합니다.
     </p>
     <div class="form-group">
       <label>담당자 *</label>
@@ -2880,11 +2887,11 @@ async function gatherTomorrowLoadBlockers(today, targetProductions = nextProduct
       }
     });
     const recipe = recipes.find(r => r.id === p.recipeId);
-    if (recipe?.category === 'raw' && recipe.bagTypeId) {
+    if (!p.received && recipe?.category === 'raw' && recipe.bagTypeId) {
       const boxQty = p.rawBoxQty || 0;
       const bagSnap = await getDoc(doc(db, 'bagTypes', recipe.bagTypeId));
       if (bagSnap.exists()) {
-        bagNeeds[recipe.bagTypeId] = (bagNeeds[recipe.bagTypeId] || 0) + (boxQty * 20); // 1제품박스=20팩=봉투20장
+        bagNeeds[recipe.bagTypeId] = (bagNeeds[recipe.bagTypeId] || 0) + rawBagCount(Math.ceil(boxQty * 20));
       }
     }
   }
@@ -2898,7 +2905,7 @@ async function gatherTomorrowLoadBlockers(today, targetProductions = nextProduct
     if (current < needed) {
       blockers.push({
         kind: 'bag',
-        text: `🛍️ ${bagData.name || ''} 봉투 재고 부족 — 필요 ${needed}장 / 현재 ${current}장`,
+        text: `🛍️ ${bagData.name || ''} 봉투 부족 예상 (입고 시 차감) — 예상 ${needed}장 / 현재 ${current}장`,
         jumpMenu: 'bag',
       });
     }
@@ -2963,7 +2970,9 @@ async function gatherTomorrowLoadBlockers(today, targetProductions = nextProduct
     });
   }
 
-  return blockers;
+  const warnings = blockers.filter(b => b.kind === 'bag');
+  if (warnings.length) alert(warnings.map(b => b.text).join('\n'));
+  return blockers.filter(b => b.kind !== 'bag');
 }
 
 // 차단 항목 통합 팝업
@@ -3098,7 +3107,7 @@ async function handleRefreshCompletion(runDate) {
     : (overdueClosingDate === date ? { completion: overdueCompletionDoc, productions: overdueNextProductions } : null);
   const notifyTargetChanged = () => {
     renderMainLayout();
-    alert('원료·봉투는 재고로 되돌렸습니다.\n그 사이 처리할 날짜가 바뀌어 다시 차감하지 못했습니다. 메인에서 [내일생산불러오기]를 다시 해주세요.');
+    alert('불러오기 때 차감한 재고는 원래대로 되돌렸습니다.\n그 사이 처리할 날짜가 바뀌어 다시 차감하지 못했습니다. 메인에서 [내일생산불러오기]를 다시 해주세요.');
   };
   const permissionMessage = '새로고침은 대표/사무실 계정만 가능합니다.\n대표/사무실 계정에 [전체 다시 차감]을 요청해주세요.';
   let confirmCurrent;
@@ -3176,7 +3185,7 @@ async function handleRefreshCompletion(runDate) {
       <h3 class="modal-title">새로고침 — 담당자 선택</h3>
       <p style="font-size:12px;color:#888;margin-bottom:16px;">
         차감 복원 완료. 다음 영업일(${getNextBusinessDay(date)}) 생산 기준으로 재차감합니다.
-        <br>여기서 취소하면 원료·봉투가 재고로 되돌아간 상태로 남습니다. [내일생산불러오기${isRetro ? ` (${date} 소급)` : ''}]를 다시 해야 마감할 수 있습니다.
+        <br>여기서 취소하면 불러오기 때 차감한 재고가 원래대로 되돌아간 상태로 남습니다. [내일생산불러오기${isRetro ? ` (${date} 소급)` : ''}]를 다시 해야 마감할 수 있습니다.
       </p>
       <div class="form-group">
         <label>담당자 *</label>

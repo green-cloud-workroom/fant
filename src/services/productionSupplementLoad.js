@@ -32,7 +32,7 @@ export async function runProductionSupplement({ db, productionId, today, staffNa
     const result = await atomicProductionSupplement({ db, productionId, runDate, today, stockIds, assertCurrent,
       build: args => stageProductionDeduction({ ...args, db, today, staffName,
         reason: '추가 생산 자동 차감', note: '추가 생산 자동 차감',
-        shortageSuffix: '원료·봉투 자동 차감을 하지 못했습니다.',
+        shortageSuffix: '원료 자동 차감을 하지 못했습니다.',
         recordMeatLog: entry => recordMeatLog({ ...entry, uid }, { writer: args.writer }),
         recordActivity: entry => recordActivity({ ...entry, uid }, { writer: args.writer }),
       }),

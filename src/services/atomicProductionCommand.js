@@ -102,8 +102,6 @@ export async function atomicProductionLoad({ db, date, productionIds, stockIds, 
       throw Error('생산 기록이 변경됐습니다. 새로고침 후 다시 진행해주세요.');
     }
     validateProductionSnapshots(recipes, productions);
-    const bags = await preload('bagTypes', recipes.filter(s => s.exists()).map(s => s.data().bagTypeId).filter(Boolean));
-    if (bags.some(s => !s.exists())) throw Error('봉투 재고 문서가 없습니다.');
     cache.set(completionRef.path, completion);
     const rows = snaps => snaps.filter(s => s.exists()).map(s => ({ ...s.data(), id: s.id }));
     const result = await build({ writer, executionId, meatStocks: rows(stocks).filter(s => !s.closed && s.status !== 'deleted'), recipes: rows(recipes),
@@ -154,8 +152,6 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
       preload('meatStocks', stockIds), preload('recipes', [production.data().recipeId]),
     ]);
     validateProductionSnapshots(recipes, [production]);
-    const bags = await preload('bagTypes', recipes.map(s => s.data().bagTypeId).filter(Boolean));
-    if (bags.some(s => !s.exists())) throw Error('봉투 재고 문서가 없습니다.');
     let message;
     const result = await build({ writer, executionId,
       meatStocks: stocks.filter(s => s.exists()).map(s => ({ ...s.data(), id: s.id })).filter(s => !s.closed && s.status !== 'deleted'),
@@ -170,7 +166,7 @@ export async function atomicProductionSupplement({ db, productionId, runDate, to
       parentLedgerId: completed.ledgerId, productionNeeds: result.productionNeeds,
       items: result.ledgerItems, status: 'active', timestamp: new Date(), committedAt: serverTimestamp(),
     });
-    await writer.updateDoc(productionRef, { lockedByCompletion: true });
+    await writer.updateDoc(productionRef, { lockedByCompletion: true, bagAtReceipt: true });
     if (!runClosing.exists() || runClosing.data().status !== 'closed') {
       const supplementLedgerIds = Array.isArray(completed.supplementLedgerIds) ? completed.supplementLedgerIds : [];
       if (!supplementLedgerIds.includes(ledgerRef.id)) {
@@ -279,6 +275,10 @@ export async function atomicProductionRollback({ db, date, today = date, ledgerI
     const baseIds = orphanSupplements ? [] : parentIds;
     const ids = supplements.length ? [...new Set([...baseIds, ...supplements.flatMap(s => s.data().productionIds || [])])] : baseIds;
     const productions = await Promise.all(ids.map(id => tx.get(doc(db, 'productions', id))));
+    if (movements.some(({ item }) => item.collection === 'bagTypes') &&
+        productions.some(p => p.data()?.received && p.data()?.category === 'raw')) {
+      throw Error('기존 방식으로 봉투 차감 후 입고한 생산이 있습니다. 봉투가 중복 복원될 수 있어 취소할 수 없습니다.');
+    }
     const operations = [], batchId = completion.data().executionId || `productionCompletion:${date}`;
     for (const { item: i, supplement } of [...movements].reverse()) {
       const itemBatchId = supplement ? supplement.data().executionId : batchId;

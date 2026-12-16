@@ -33,7 +33,7 @@ test('callbacks use the real staged-writer-compatible log services', () => {
 test('successful supplement adds status text and preserves refresh and continued entry', () => {
   assert.match(save, /result\.executionId && result\.ledgerId\) supplementApplied = true/);
   assert.match(save, /refreshProductionCardsView\(\);/);
-  assert.match(save, /showStatus\([^;]*원료·봉투도 자동 차감했습니다\./);
+  assert.match(save, /showStatus\([^;]*원료도 자동 차감했습니다\./);
   assert.match(save, /return \{continueWith:/);
   assert.ok(save.indexOf('refreshProductionCardsView()') > save.indexOf('await runProductionSupplement'));
   assert.doesNotMatch(source, /wasAlreadyLoaded/);
@@ -45,6 +45,6 @@ test('no-completion, no-ledger, rolled-back and already-covered stay silent; all
   assert.match(supplement, /재고를 채운 뒤 메인 화면에서 \[다시 시도\]를 눌러야 마감할 수 있습니다/);
   assert.match(supplement, /result\.skipped === 'run-day-closed'/);
   assert.match(supplement, /오늘 마감을 해제한 뒤 메인 화면에서 \[다시 시도\]를 눌러주세요/);
-  assert.equal((supplement.match(/원료·봉투 자동 차감은 하지 못했습니다/g) || []).length, 2);
+  assert.equal((supplement.match(/원료 자동 차감은 하지 못했습니다/g) || []).length, 2);
   assert.equal((supplement.match(/console\.error/g) || []).length, 2);
 });

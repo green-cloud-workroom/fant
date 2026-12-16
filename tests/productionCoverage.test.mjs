@@ -24,14 +24,14 @@ const judge = (cards, evidence = ledger, completions = [completion]) =>
 test('D and T use exact field-facing titles, explanations and details for all late-card cases', () => {
   for (const [cards, title, dReason, tReason, details] of [
     [[a, b], '자동 차감이 안 된 생산이 있습니다.',
-      '불러오기 후에 추가된 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.',
-      '불러오기 후에 추가된 오늘 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.', ['품목 pB 1kg']],
+      '불러오기 후에 추가된 생산인데, 원료가 아직 재고에서 빠지지 않았습니다.',
+      '불러오기 후에 추가된 오늘 생산인데, 원료가 아직 재고에서 빠지지 않았습니다.', ['품목 pB 1kg']],
     [[card('pA', 2500)], '수량이 바뀐 생산이 있습니다.',
-      '불러오기 후에 수량이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.',
-      '불러오기 후에 오늘 생산 수량이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.', ['품목 pA 2.5kg (수량 바뀜)']],
+      '불러오기 후에 수량이 바뀌어서, 재고에서 빠진 원료가 지금 수량과 다릅니다.',
+      '불러오기 후에 오늘 생산 수량이 바뀌어서, 재고에서 빠진 원료가 지금 수량과 다릅니다.', ['품목 pA 2.5kg (수량 바뀜)']],
     [[card('pA', 2500), b], '자동 차감이 안 된 생산이 있습니다.',
-      '불러오기 후에 추가된 생산과 수량이 바뀐 생산이 있어서, 원료·봉투 재고가 맞지 않습니다.',
-      '불러오기 후에 추가된 오늘 생산과 수량이 바뀐 오늘 생산이 있어서, 원료·봉투 재고가 맞지 않습니다.', ['품목 pB 1kg', '품목 pA 2.5kg (수량 바뀜)']],
+      '불러오기 후에 추가된 생산과 수량이 바뀐 생산이 있어서, 원료 재고가 맞지 않습니다.',
+      '불러오기 후에 추가된 오늘 생산과 수량이 바뀐 오늘 생산이 있어서, 원료 재고가 맞지 않습니다.', ['품목 pB 1kg', '품목 pA 2.5kg (수량 바뀜)']],
   ]) {
     const todayCards = cards.map(row => ({ ...row, date: D }));
     const ownResult = judgeOwnProductionCovered(todayCards, [{ ...completion, targetProductionDate: D }], D, [ledger]);
@@ -102,7 +102,7 @@ test('2kg load then 1kg addition carries blocking metadata and details', () => {
   assert.ok(!('changedProductionIds' in result));
   assert.equal(result.runDate, D);
   assert.deepEqual(result.details, ['품목 pB 1kg']);
-  assert.equal(result.reason, '불러오기 후에 추가된 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.');
+  assert.equal(result.reason, '불러오기 후에 추가된 생산인데, 원료가 아직 재고에서 빠지지 않았습니다.');
   assert.equal(aggregateBlockingItems({ item1: result }).items[0].code, LATE_CARDS);
   assert.deepEqual(aggregateBlockingItems({ item1: result }).items[0].productionIds, ['pB']);
 });
@@ -140,7 +140,7 @@ test('missing and changed are both reported, with fallback names and no unit', (
   assert.equal(result.count, 2);
   assert.deepEqual(result.productionIds, ['pB', 'pA']);
   assert.deepEqual(result.details, ['생산 품목명 확인 필요 1', '품목 pA 2.5kg (수량 바뀜)']);
-  assert.equal(result.reason, '불러오기 후에 추가된 생산과 수량이 바뀐 생산이 있어서, 원료·봉투 재고가 맞지 않습니다.');
+  assert.equal(result.reason, '불러오기 후에 추가된 생산과 수량이 바뀐 생산이 있어서, 원료 재고가 맞지 않습니다.');
 });
 
 test('missing ledger and legacy ledger preserve completed behavior', () => {
@@ -341,11 +341,11 @@ test('both judgments carry missing and changed IDs only when present, plus runDa
     assert.deepEqual(result.productionIds, ['pB', 'pA']);
   }
   const missing = own([a, b]);
-  assert.equal(missing.reason, '불러오기 후에 추가된 오늘 생산인데, 원료·봉투가 아직 재고에서 빠지지 않았습니다.');
+  assert.equal(missing.reason, '불러오기 후에 추가된 오늘 생산인데, 원료가 아직 재고에서 빠지지 않았습니다.');
   assert.deepEqual(missing.details, ['품목 pB 1kg']);
   assert.ok(!('changedProductionIds' in missing));
   const changed = own([card('pA', 2500)]);
-  assert.equal(changed.reason, '불러오기 후에 오늘 생산 수량이 바뀌어서, 재고에서 빠진 원료·봉투가 지금 수량과 다릅니다.');
+  assert.equal(changed.reason, '불러오기 후에 오늘 생산 수량이 바뀌어서, 재고에서 빠진 원료가 지금 수량과 다릅니다.');
   assert.ok(!('missingProductionIds' in changed));
   assert.equal(own([a, b], [{ ...completion, runDate: '', id: D, targetProductionDate: T }]).runDate, D);
 });

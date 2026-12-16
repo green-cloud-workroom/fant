@@ -260,7 +260,7 @@ try {
   const shortage = await assertNoWrites(() => supplement(), { skipped: 'shortage' });
   assert.match(shortage.message, /필요량: 1\.0kg/);
   assert.match(shortage.message, /현재 합계: 0\.5kg/);
-  assert.ok(shortage.message.includes('원료·봉투 자동 차감을 하지 못했습니다.'));
+  assert.ok(shortage.message.includes('원료 자동 차감을 하지 못했습니다.'));
   assert.equal(await remaining(), 500);
   assert.equal((await ledgers()).length, 0);
   assert.notEqual((await read('productions/pB')).lockedByCompletion, true);
@@ -426,32 +426,23 @@ try {
     }
   }
 
-  // 11. Raw card consumes exactly 20 bags and rollback restores the bag log.
+  // 11. Actual receipt owns bag movements.
   await reset();
   const bagParent = await load();
   await addCard('pRaw', 'rRaw', 1, true);
   const bagSupplement = await supplement('pRaw');
-  assert.equal((await read('bagTypes/bag')).currentQty, 80);
+  assert.equal((await read('bagTypes/bag')).currentQty, 100);
   assert.equal(await remaining(), 2000);
-  const bagLogs = await rows('bagLogs');
-  assert.equal(bagLogs.length, 1);
-  assert.equal(bagLogs[0].date, X);
-  assert.equal(bagLogs[0].qty, -20);
-  assert.equal(bagLogs[0].note, '추가 생산 자동 차감');
-  assert.equal(bagLogs[0].ledgerId, bagSupplement.ledgerId);
+  assert.equal((await read('productions/pRaw')).bagAtReceipt, true);
   const bagLedger = await read(`stockLedger/${bagSupplement.ledgerId}`);
-  assert.equal(bagLedger.productionNeeds[0].bagQty, 20);
-  assert.equal(bagLedger.items.find(i => i.collection === 'bagTypes').sourceLogId, bagLogs[0].id);
+  assert.equal(bagLedger.productionNeeds[0].bagQty, null);
+  assert.equal(bagLedger.items.some(i => i.collection === 'bagTypes'), false);
   await rollback(bagParent.ledgerId);
   assert.equal((await read('bagTypes/bag')).currentQty, 100);
   assert.equal(await remaining(), 5000);
-  const bagReverse = (await rows('bagLogs')).find(r => r.type === 'autoDeductReverse');
-  assert.equal(bagReverse.qty, 20);
-  assert.equal(bagReverse.date, X);
-  assert.equal(bagReverse.ledgerId, bagSupplement.ledgerId);
-  assert.equal(bagReverse.reversalOf, bagLogs[0].id);
+  assert.deepEqual(await rows('bagLogs'), []);
   assert.equal((await read('productions/pRaw')).lockedByCompletion, false);
-  checks.push('raw supplement deducts 20 bags; rollback restores bags with X reversal');
+  checks.push('raw supplement and rollback leave bags untouched');
 
   // R4. An old tab reverses only the parent. Recover only the orphan supplement.
   await reset();
@@ -646,7 +637,7 @@ try {
     const first = await load(ids, recipes, roleDb, role);
     assert.ok(first.ledgerId);
     assert.equal(await remaining(), 2000);
-    assert.equal((await read('bagTypes/bag')).currentQty, 80);
+    assert.equal((await read('bagTypes/bag')).currentQty, 100);
     assert.equal((await rollback(first.ledgerId, undefined, ids, roleDb, role)).restored, true);
     assert.equal((await read(`productionCompletion/${D}`)).status, 'cancelled');
     assert.equal(await remaining(), 5000);
@@ -663,7 +654,7 @@ try {
     assert.ok(reloaded.ledgerId);
     assert.notEqual(reloaded.ledgerId, first.ledgerId);
     assert.equal(await remaining(), 2000);
-    assert.equal((await read('bagTypes/bag')).currentQty, 80);
+    assert.equal((await read('bagTypes/bag')).currentQty, 100);
     const allLedgers = await rows('stockLedger');
     assert.equal(allLedgers.length, 2);
     assert.deepEqual(allLedgers.filter(row => row.status === 'active').map(row => row.id), [reloaded.ledgerId]);

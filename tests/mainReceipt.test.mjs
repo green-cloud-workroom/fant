@@ -249,3 +249,48 @@ test('resolving a duplicate latest receipt preserves the next linked correction 
   assert.equal(request.basisBoxes,5);assert.equal(request.boxes,10);
  } finally {await e.cleanup();}
 });
+
+async function newRawReceipt(stock) {
+  const e = await setup();
+  Object.assign(e.state.rows.productions[0], { received: false, receivedRevision: 0,
+    lockedByCompletion: true, bagAtReceipt: true, receivedTotalPacks: 0 });
+  e.state.rows.recipes[0].bagTypeId = 'b1';
+  e.state.rows.bagTypes[0].currentQty = stock;
+  e.state.rows.productTransferRequests = [];
+  e.state.rows.closings = [];
+  await e.page.selectProductionDate('2026-07-01');
+  await e.page.openProductReceiptModal('past');
+  e.fill('#pr_plates', 1);
+  e.fill('#pr_loose', 1);
+  return e;
+}
+
+test('101 actual packs use 105 bags, correcting to 100 returns just two bags', async () => {
+  const e = await newRawReceipt(200);
+  try {
+    await e.fire('#pr_confirm');
+    assert.equal(e.state.rows.bagTypes[0].currentQty, 95);
+    assert.equal(e.state.rows.bagLogs[0].qty, -105);
+    assert.equal(e.state.rows.stockLedger[0].items[0].delta, -105);
+    await e.page.openProductReceiptModal('past');
+    e.fill('#pr_loose', 0);
+    await e.fire('#pr_confirm');
+    assert.equal(e.state.rows.bagTypes[0].currentQty, 97);
+    assert.equal(e.state.rows.bagLogs[1].qty, 2);
+    await e.page.openProductReceiptModal('past');
+    await e.fire('#pr_confirm');
+    assert.equal(e.state.rows.bagLogs.length, 2);
+    assert.equal(e.state.rows.productions[0].receiptBag.qty, 103);
+  } finally { await e.cleanup(); }
+});
+
+test('insufficient bags prevent receipt and transfer together', async () => {
+  const e = await newRawReceipt(104);
+  try {
+    await e.fire('#pr_confirm');
+    assert.equal(e.state.rows.bagTypes[0].currentQty, 104);
+    assert.equal(e.state.rows.productTransferRequests.length, 0);
+    assert.equal(e.state.rows.productions[0].received, false);
+    assert.ok(e.alerts.some(a => a.includes('재고 부족')));
+  } finally { await e.cleanup(); }
+});

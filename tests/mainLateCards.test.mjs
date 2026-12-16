@@ -352,7 +352,7 @@ test('retroactive rollback renders once before blockers and the re-deduction mod
     ['rollback', 'load', 'render', 'blockers', 'modal']);
   assert.equal(e.control.renders, 1);
   assert.equal(e.control.deductions.length, 0); // Cancel/close leaves the restored view.
-  assert.ok(e.control.modals[0].includes('여기서 취소하면 원료·봉투가 재고로 되돌아간 상태로 남습니다. [내일생산불러오기 (2026-09-11 소급)]를 다시 해야 마감할 수 있습니다.'));
+  assert.ok(e.control.modals[0].includes('여기서 취소하면 불러오기 때 차감한 재고가 원래대로 되돌아간 상태로 남습니다. [내일생산불러오기 (2026-09-11 소급)]를 다시 해야 마감할 수 있습니다.'));
   assert.match(e.control.modals[0], /취소 \(마감 안 된 상태로 유지\)/);
 });
 
@@ -360,7 +360,7 @@ test('today modal explains cancellation while preserving its existing render cou
   const e = await setup();
   await e.page.handleRefreshCompletion();
   assert.equal(e.control.renders, 0);
-  assert.ok(e.control.modals[0].includes('여기서 취소하면 원료·봉투가 재고로 되돌아간 상태로 남습니다. [내일생산불러오기]를 다시 해야 마감할 수 있습니다.'));
+  assert.ok(e.control.modals[0].includes('여기서 취소하면 불러오기 때 차감한 재고가 원래대로 되돌아간 상태로 남습니다. [내일생산불러오기]를 다시 해야 마감할 수 있습니다.'));
 });
 
 test('both main layout and refreshed log panels bind refresh dates before ordinary jumps (source check)', async () => {
@@ -392,7 +392,7 @@ test('changed overdue date after rollback stops re-deduction', async () => {
   assert.equal(e.control.deductions.length, 0);
   assert.equal(e.control.callback, null);
   assert.equal(e.control.renders, 1);
-  assert.match(e.alerts[0], /원료·봉투는 재고로 되돌렸습니다/);
+  assert.match(e.alerts[0], /불러오기 때 차감한 재고는 원래대로 되돌렸습니다/);
 });
 
 test('staff confirmation reselects the latest cards', async () => {
@@ -412,7 +412,7 @@ test('changed overdue date at staff confirmation stops re-deduction', async () =
   await e.control.callback();
   assert.equal(e.control.deductions.length, 0);
   assert.equal(e.control.activities.length, 0);
-  assert.match(e.alerts[0], /원료·봉투는 재고로 되돌렸습니다/);
+  assert.match(e.alerts[0], /불러오기 때 차감한 재고는 원래대로 되돌렸습니다/);
 });
 
 test('production role receives the request guidance without mutations', async () => {
