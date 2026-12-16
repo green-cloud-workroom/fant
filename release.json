@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "source": "7f6ec03ca6f52fa9210f542e5fc86304f6b36b88",
+  "source": "54efacaae64b3b3b1f277391900cb2f690c72ae9",
   "flags": {
     "VITE_PERF_SHELL": "true",
     "VITE_PERF_STORE": "true",
@@ -2175,6 +2175,9 @@
     "assets/xlsx-BNghBQ_B.js": "9b366413fc96b751a55a8b15c0ec94bc94e7c2e85082054941d8d29b94785a3f",
     "favicon.svg": "ceeac38434be7a3b4d0f68b8cd8aa2b9ae78c260d6343087c6e095f8031ce4ff",
     "icons.svg": "b45fa506195cfcdef406ba9f0c77b36ddc1a7c224040926ec70abc2fdea7b93a",
-    "index.html": "ed2e4a56a65026a3e3b462c54c0821a969e05db3fa9edeea728d66cd2c996125"
+    "index.html": "19b37ac323f55bf1de3907a924acce125f6185f4973d4eb8fadcfcecc800071b",
+    "manifest.webmanifest": "a46f619a7eb955d268bdbae1d63d0d574061a9282fb99c78b9578219ed5a0213",
+    "production-192.png": "1df8b9b575379c6cb58c919bd15fbf77d2df90941d46c707c89a0a58bc825763",
+    "production-512.png": "f99ddaf55849536728da707ebd87e7bcacb73c738ee59b51373ec4b7f5c64d21"
   }
 }

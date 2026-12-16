@@ -1,0 +1,15 @@
+{
+  "id": "/fant/",
+  "name": "판타펫 생산관리",
+  "short_name": "판타펫 생산",
+  "lang": "ko",
+  "start_url": "/fant/",
+  "scope": "/fant/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#4a7c59",
+  "icons": [
+    { "src": "production-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "production-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
